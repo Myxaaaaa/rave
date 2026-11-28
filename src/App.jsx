@@ -13,14 +13,13 @@ export default function App() {
     setToasts((prev) => [...prev.slice(-2), { id, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2600);
+    }, 2800);
   }, []);
 
   const room = useRaveRoom({ onToast: showToast });
 
   return (
     <>
-      {/* Toast Notifications */}
       <div className="rave-toasts">
         {toasts.map((t) => (
           <div key={t.id} className="rave-toast">
@@ -52,17 +51,22 @@ export default function App() {
             screenSharerId={room.screenSharerId}
             screenStream={room.screenStream}
             voiceOn={room.voiceOn}
+            audioBlocked={room.audioBlocked}
             localObjectUrl={room.localObjectUrl}
+            countdownText={room.countdownText}
             connected={room.connected}
             onLeave={room.leaveRoom}
             onOpenMediaModal={() => setMediaModalOpen(true)}
             onSync={room.sendPlaybackSync}
             onRequestSync={room.requestSync}
+            onStartCountdown={room.startCountdown}
             onSendMessage={room.sendChatMessage}
+            onUploadFile={room.uploadChatFile}
             onTyping={room.sendTyping}
             onReaction={room.sendReaction}
             onStopScreenShare={room.stopScreenShare}
             onToggleVoice={room.toggleVoiceChat}
+            onUnlockAudio={room.unlockRemoteAudio}
             onToast={showToast}
           />
 

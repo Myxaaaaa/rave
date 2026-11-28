@@ -1,7 +1,7 @@
 {
-  "name": "Rave — Смотрим вместе",
-  "short_name": "Rave",
-  "description": "Совместный просмотр YouTube, фильмов и видео из браузера с чатом и голосом",
+  "name": "Муха & Азеля — Наш кинотеатр",
+  "short_name": "Муха & Азеля",
+  "description": "Только для Мухи и Азели — совместный просмотр фильмов, YouTube и VK с чатом и голосом",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",

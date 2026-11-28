@@ -1,22 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Lock, Plus, Users } from 'lucide-react';
+import { ArrowRight, Heart, Lock, Plus, Users } from 'lucide-react';
 
 const AVATARS = [
+  { emoji: '❤️', color: '#f43f5e' },
   { emoji: '🎬', color: '#38bdf8' },
   { emoji: '🍿', color: '#f472b6' },
   { emoji: '🦊', color: '#fb923c' },
   { emoji: '🐱', color: '#22d3ee' },
-  { emoji: '👾', color: '#818cf8' },
-  { emoji: '🔥', color: '#f87171' },
+  { emoji: '🦋', color: '#a855f7' },
   { emoji: '🌙', color: '#34d399' },
-  { emoji: '⚡', color: '#facc15' },
+  { emoji: '🔥', color: '#f87171' },
 ];
 
 export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearError }) {
-  const [name, setName] = useState(() => localStorage.getItem('rave_name') || '');
-  const [avatar, setAvatar] = useState(() => localStorage.getItem('rave_avatar') || '🎬');
+  const [name, setName] = useState(() => localStorage.getItem('rave_name') || 'Муха');
+  const [avatar, setAvatar] = useState(() => localStorage.getItem('rave_avatar') || '❤️');
   const [color, setColor] = useState(() => localStorage.getItem('rave_color') || '#38bdf8');
-  const [mode, setMode] = useState('create'); // 'create' | 'join'
+  const [mode, setMode] = useState('create');
   const [capacity, setCapacity] = useState(2);
   const [code, setCode] = useState('');
 
@@ -33,7 +33,7 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
   }, []);
 
   const getProfile = () => {
-    const cleanName = name.trim() || 'Гость';
+    const cleanName = name.trim() || 'Муха';
     localStorage.setItem('rave_name', cleanName);
     localStorage.setItem('rave_avatar', avatar);
     localStorage.setItem('rave_color', color);
@@ -55,33 +55,54 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
       <div className="rave-lobby-bg" />
 
       <div className="rave-lobby-inner">
-        {/* Rave Brand Header */}
+        {/* Brand Header: Only for Муха & Азеля */}
         <div className="rave-logo-block">
-          <div className="rave-logo-mark">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M6.5 4.8C6.5 3.6 7.8 2.9 8.8 3.5L19.4 10.7C20.3 11.3 20.3 12.7 19.4 13.3L8.8 20.5C7.8 21.1 6.5 20.4 6.5 19.2V4.8Z"
-                fill="white"
-              />
-            </svg>
+          <div className="rave-logo-mark love-mark">
+            <Heart size={26} fill="white" color="white" />
           </div>
           <div>
-            <h1 className="rave-wordmark">rave</h1>
-            <p className="rave-tagline">Смотри фильмы и YouTube вместе</p>
+            <h1 className="rave-wordmark love-title">Муха &amp; Азеля</h1>
+            <p className="rave-tagline">Только для Мухи и Азели • наш кинотеатр ❤️</p>
           </div>
         </div>
 
         <form className="rave-card" onSubmit={handleSubmit}>
+          {/* Quick 1-tap identity buttons */}
           <div className="rave-field">
-            <label className="rave-label">Твоё имя</label>
+            <label className="rave-label">Кто заходит?</label>
+            <div className="couple-quick-row">
+              <button
+                type="button"
+                className={`couple-btn ${name === 'Муха' ? 'active-muha' : ''}`}
+                onClick={() => {
+                  setName('Муха');
+                  setAvatar('🦊');
+                  setColor('#38bdf8');
+                }}
+              >
+                🦊 Муха
+              </button>
+              <button
+                type="button"
+                className={`couple-btn ${name === 'Азеля' ? 'active-azelya' : ''}`}
+                onClick={() => {
+                  setName('Азеля');
+                  setAvatar('🦋');
+                  setColor('#f472b6');
+                }}
+              >
+                🦋 Азеля
+              </button>
+            </div>
             <input
               className="rave-input"
               type="text"
               maxLength={24}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Например: Алекс"
+              placeholder="Или введи имя..."
               autoComplete="nickname"
+              style={{ marginTop: 8 }}
             />
           </div>
 
@@ -115,7 +136,7 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
                 clearError();
               }}
             >
-              <Plus size={15} /> Создать
+              <Plus size={15} /> Создать комнату
             </button>
             <button
               type="button"
@@ -131,7 +152,7 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
 
           {mode === 'create' ? (
             <div className="rave-field">
-              <label className="rave-label">Приватность комнаты</label>
+              <label className="rave-label">Формат комнаты</label>
               <div className="rave-cap-grid">
                 <button
                   type="button"
@@ -140,8 +161,8 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
                 >
                   <Lock size={16} />
                   <div>
-                    <strong>Вдвоём (2)</strong>
-                    <span>Личная комната</span>
+                    <strong>Только мы (2)</strong>
+                    <span>Муха и Азеля</span>
                   </div>
                 </button>
                 <button
@@ -151,8 +172,8 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
                 >
                   <Users size={16} />
                   <div>
-                    <strong>Компания (8)</strong>
-                    <span>Для друзей</span>
+                    <strong>С друзьями (8)</strong>
+                    <span>Если позовём</span>
                   </div>
                 </button>
               </div>
@@ -176,18 +197,18 @@ export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearErro
           {error && <div className="rave-error-box">{error}</div>}
 
           <button type="submit" className="rave-btn-primary rave-btn-full">
-            {mode === 'create' ? 'Создать комнату' : 'Войти в комнату'}
+            {mode === 'create' ? 'Открыть наш зал ❤️' : 'Войти в комнату ❤️'}
           </button>
         </form>
 
         <div className="rave-badges-footer">
           <span>YouTube</span>
           <span>•</span>
-          <span>Браузер / Сайты</span>
+          <span>VK Видео</span>
           <span>•</span>
-          <span>MP4 / HLS</span>
+          <span>Rutube / Сайты</span>
           <span>•</span>
-          <span>Стрим вкладки</span>
+          <span>Фото &amp; Голос</span>
         </div>
       </div>
     </main>

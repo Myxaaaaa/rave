@@ -2,18 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   Copy,
+  Download,
+  Loader2,
   Maximize2,
   MessageSquare,
   MessageSquareOff,
   Mic,
   MicOff,
   Minimize2,
+  Paperclip,
+  PictureInPicture2,
   Plus,
   RefreshCw,
+  Reply,
   Send,
   Share2,
   Smile,
   UserPlus,
+  Volume2,
+  X,
 } from 'lucide-react';
 import VideoPlayer from './VideoPlayer';
 import { formatClock } from '../utils/mediaParser';
@@ -47,17 +54,22 @@ export default function RoomScreen({
   screenSharerId,
   screenStream,
   voiceOn,
+  audioBlocked,
   localObjectUrl,
+  countdownText,
   connected,
   onLeave,
   onOpenMediaModal,
   onSync,
   onRequestSync,
+  onStartCountdown,
   onSendMessage,
+  onUploadFile,
   onTyping,
   onReaction,
   onStopScreenShare,
   onToggleVoice,
+  onUnlockAudio,
   onToast,
 }) {
   const [chatText, setChatText] = useState('');
@@ -67,14 +79,51 @@ export default function RoomScreen({
   const [fsInputOpen, setFsInputOpen] = useState(false);
   const [unreadFs, setUnreadFs] = useState(0);
 
+  const [replyTo, setReplyTo] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [appHeight, setAppHeight] = useState(null);
+
   const roomRef = useRef(null);
+  const playerRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const chatInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const fsMessagesEndRef = useRef(null);
   const typingTimerRef = useRef(null);
   const isTypingRef = useRef(false);
   const prevMsgCountRef = useRef(messages.length);
+  const touchStartRef = useRef({ x: 0, y: 0 });
 
-  // Auto-scroll normal & fullscreen chats
+  // Mobile keyboard & iOS visualViewport fix — chat never collapses when typing!
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const handleViewport = () => {
+      const vh = Math.round(vv.height);
+      setAppHeight(vh);
+      const isKb = window.innerHeight - vh > 130;
+      setKeyboardOpen(isKb);
+      if (isKb) {
+        window.scrollTo(0, 0);
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+        }, 60);
+      }
+    };
+
+    handleViewport();
+    vv.addEventListener('resize', handleViewport);
+    vv.addEventListener('scroll', handleViewport);
+    return () => {
+      vv.removeEventListener('resize', handleViewport);
+      vv.removeEventListener('scroll', handleViewport);
+    };
+  }, []);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     fsMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -87,7 +136,6 @@ export default function RoomScreen({
     prevMsgCountRef.current = messages.length;
   }, [messages, isFullscreen, fsChatVisible]);
 
-  // Sync browser native Fullscreen API with React state
   useEffect(() => {
     const onFsChange = () => {
       if (!document.fullscreenElement && !document.webkitFullscreenElement) {
@@ -113,9 +161,7 @@ export default function RoomScreen({
         try {
           if (el.requestFullscreen) await el.requestFullscreen();
           else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
-        } catch {
-          // iOS Safari fallback: CSS fullscreen overlay works automatically
-        }
+        } catch {}
       }
     } else {
       setIsFullscreen(false);
@@ -154,8 +200,8 @@ export default function RoomScreen({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'Заходи в Rave 🎬',
-          text: `Смотрим вместе! Код комнаты: ${roomCode}`,
+          title: 'Муха & Азеля ❤️ Заходи смотреть!',
+          text: `Наш кинотеатр открыт! Код комнаты: ${roomCode}`,
           url: inviteUrl,
         });
         return;
@@ -163,7 +209,7 @@ export default function RoomScreen({
     }
     try {
       await navigator.clipboard.writeText(inviteUrl);
-      onToast('Ссылка-приглашение скопирована! Отправь собеседнику');
+      onToast('Ссылка скопирована! Отправь половинке ❤️');
     } catch {
       onToast(inviteUrl);
     }
@@ -186,19 +232,65 @@ export default function RoomScreen({
     e.preventDefault();
     const clean = chatText.trim();
     if (!clean) return;
-    onSendMessage(clean);
+    onSendMessage(clean, { replyTo });
     setChatText('');
+    setReplyTo(null);
     if (isTypingRef.current) {
       isTypingRef.current = false;
       onTyping(false);
     }
   };
 
+  const handleFileSelect = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploading(true);
+    const uploaded = await onUploadFile(file);
+    setUploading(false);
+
+    if (uploaded) {
+      onSendMessage(chatText.trim(), { replyTo, attachment: uploaded });
+      setChatText('');
+      setReplyTo(null);
+    }
+  };
+
+  const startReply = (msg) => {
+    setReplyTo({
+      id: msg.id,
+      name: msg.name,
+      text:
+        msg.text ||
+        (msg.attachment?.kind === 'video'
+          ? '🎬 Видео'
+          : msg.attachment?.kind === 'image'
+            ? '📷 Фото'
+            : ''),
+      mediaKind: msg.attachment?.kind || null,
+    });
+    setTimeout(() => chatInputRef.current?.focus(), 40);
+  };
+
+  const scrollToMessage = (id) => {
+    const el = document.getElementById(`msg-${id}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMsgId(id);
+      setTimeout(() => setHighlightedMsgId(null), 1500);
+    }
+  };
+
   const recentFsMessages = messages.slice(-7);
 
   return (
-    <div ref={roomRef} className={`rave-room ${isFullscreen ? 'is-fullscreen' : ''}`}>
-      {/* Top Bar (hidden in fullscreen) */}
+    <div
+      ref={roomRef}
+      className={`rave-room ${isFullscreen ? 'is-fullscreen' : ''} ${keyboardOpen ? 'kb-open' : ''}`}
+      style={!isFullscreen && appHeight ? { height: `${appHeight}px` } : undefined}
+    >
+      {/* Top Bar */}
       {!isFullscreen && (
         <header className="rave-topbar">
           <div className="topbar-left">
@@ -212,12 +304,14 @@ export default function RoomScreen({
             </button>
           </div>
 
+          <div className="topbar-center-brand">Муха &amp; Азеля ❤️</div>
+
           <div className="topbar-right">
             <button
               type="button"
               className="rave-circle-btn"
               onClick={handleShare}
-              title="Позвать собеседника"
+              title="Позвать"
             >
               <Share2 size={17} />
             </button>
@@ -234,6 +328,7 @@ export default function RoomScreen({
         <section className="rave-video-pane">
           <div className="rave-stage-wrap">
             <VideoPlayer
+              ref={playerRef}
               media={media}
               playback={playback}
               syncSignal={syncSignal}
@@ -241,16 +336,17 @@ export default function RoomScreen({
               isScreenSharer={screenSharerId === selfId}
               localObjectUrl={localObjectUrl}
               floatingReactions={floatingReactions}
+              countdownText={countdownText}
               onSync={onSync}
+              onStartCountdown={onStartCountdown}
               onOpenMediaModal={onOpenMediaModal}
               onStopScreenShare={onStopScreenShare}
               onToast={onToast}
             />
 
-            {/* FULLSCREEN OVERLAY HUD (RAVE STYLE — transparent, non-intrusive) */}
+            {/* FULLSCREEN OVERLAY HUD */}
             {isFullscreen && (
               <>
-                {/* Top-right floating controls */}
                 <div className="fs-hud-top">
                   <button
                     type="button"
@@ -274,6 +370,15 @@ export default function RoomScreen({
                   <button
                     type="button"
                     className="fs-pill-btn"
+                    onClick={() => playerRef.current?.enterPiP()}
+                    title="В окне (PiP)"
+                  >
+                    <PictureInPicture2 size={15} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="fs-pill-btn"
                     onClick={onRequestSync}
                     title="Синхронизировать"
                   >
@@ -290,7 +395,6 @@ export default function RoomScreen({
                   </button>
                 </div>
 
-                {/* Transparent floating chat messages (pointer-events: none so video clicks work!) */}
                 {fsChatVisible && (
                   <div className="fs-chat-overlay">
                     <div className="fs-chat-stream">
@@ -301,11 +405,18 @@ export default function RoomScreen({
                           </div>
                         ) : (
                           <div key={msg.id} className="fs-msg-item">
-                            <span className="fs-msg-avatar">{msg.avatar || '🎬'}</span>
+                            <span className="fs-msg-avatar">{msg.avatar || '❤️'}</span>
                             <span className="fs-msg-author" style={{ color: msg.color || '#38bdf8' }}>
                               {msg.name}:
                             </span>
-                            <span className="fs-msg-body">{msg.text}</span>
+                            <span className="fs-msg-body">
+                              {msg.attachment
+                                ? msg.attachment.kind === 'video'
+                                  ? '🎬 Видео '
+                                  : '📷 Фото '
+                                : ''}
+                              {msg.text}
+                            </span>
                           </div>
                         )
                       )}
@@ -315,7 +426,6 @@ export default function RoomScreen({
                       <div ref={fsMessagesEndRef} />
                     </div>
 
-                    {/* Compact floating input trigger / input bar */}
                     <div className="fs-chat-controls">
                       {!fsInputOpen ? (
                         <div className="fs-mini-bar">
@@ -365,7 +475,7 @@ export default function RoomScreen({
             )}
           </div>
 
-          {/* Participants & actions bar (hidden in fullscreen) */}
+          {/* Participants & actions bar */}
           {!isFullscreen && (
             <>
               <div className="rave-participants-bar">
@@ -401,6 +511,14 @@ export default function RoomScreen({
                   <button
                     type="button"
                     className="rave-sync-btn"
+                    onClick={() => playerRef.current?.enterPiP()}
+                    title="Смотреть в маленьком окне (PiP)"
+                  >
+                    <PictureInPicture2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rave-sync-btn"
                     onClick={toggleFullscreen}
                     title="Полный экран с чатом Rave"
                   >
@@ -428,20 +546,27 @@ export default function RoomScreen({
           )}
         </section>
 
-        {/* Normal Chat Pane (hidden in fullscreen because floating overlay chat takes over) */}
+        {/* Normal Chat Pane */}
         {!isFullscreen && (
           <section className="rave-chat-pane">
+            {audioBlocked && (
+              <button type="button" className="rave-audio-unlock" onClick={onUnlockAudio}>
+                <Volume2 size={16} />
+                <span>Нажми, чтобы включить звук микрофона собеседника</span>
+              </button>
+            )}
+
             {participants.length < 2 && (
               <button type="button" className="rave-waiting-banner" onClick={handleShare}>
                 <UserPlus size={16} />
-                <span>Ждём собеседника — нажми, чтобы отправить ссылку</span>
+                <span>Ждём половинку — нажми, чтобы отправить ссылку ❤️</span>
               </button>
             )}
 
             <div className="rave-chat-list">
               {messages.length === 0 && (
                 <div className="rave-chat-empty">
-                  Отправь ссылку собеседнику и общайтесь прямо здесь во время просмотра 🍿
+                  Отправь ссылку, включайте фильм и переписывайтесь или болтайте голосом ❤️
                 </div>
               )}
 
@@ -455,23 +580,95 @@ export default function RoomScreen({
                 }
                 const isMine = msg.userId === selfId;
                 return (
-                  <div key={msg.id} className={`rave-msg-row ${isMine ? 'mine' : ''}`}>
+                  <div
+                    id={`msg-${msg.id}`}
+                    key={msg.id}
+                    className={`rave-msg-row ${isMine ? 'mine' : ''} ${highlightedMsgId === msg.id ? 'highlighted' : ''}`}
+                    onDoubleClick={() => startReply(msg)}
+                    onTouchStart={(e) => {
+                      const t = e.touches[0];
+                      touchStartRef.current = { x: t.clientX, y: t.clientY };
+                    }}
+                    onTouchEnd={(e) => {
+                      const t = e.changedTouches[0];
+                      const dx = t.clientX - touchStartRef.current.x;
+                      const dy = Math.abs(t.clientY - touchStartRef.current.y);
+                      if (dx > 55 && dy < 35) {
+                        startReply(msg);
+                      }
+                    }}
+                  >
                     {!isMine && (
                       <div
                         className="rave-msg-avatar"
                         style={{ borderColor: msg.color || '#38bdf8' }}
                       >
-                        {msg.avatar || '🎬'}
+                        {msg.avatar || '❤️'}
                       </div>
                     )}
+
                     <div className="rave-msg-bubble">
                       <div className="rave-msg-meta">
                         <span className="rave-msg-name" style={{ color: msg.color || '#38bdf8' }}>
                           {msg.name}
                         </span>
-                        <span className="rave-msg-time">{formatClock(msg.timestamp)}</span>
+                        <div className="rave-msg-meta-right">
+                          <span className="rave-msg-time">{formatClock(msg.timestamp)}</span>
+                          <button
+                            type="button"
+                            className="msg-reply-icon"
+                            onClick={() => startReply(msg)}
+                            title="Ответить"
+                          >
+                            <Reply size={13} />
+                          </button>
+                        </div>
                       </div>
-                      <div className="rave-msg-text">{renderLinkified(msg.text)}</div>
+
+                      {/* Reply quote block */}
+                      {msg.replyTo && (
+                        <button
+                          type="button"
+                          className="rave-reply-quote"
+                          onClick={() => scrollToMessage(msg.replyTo.id)}
+                        >
+                          <span className="rq-author">{msg.replyTo.name}</span>
+                          <span className="rq-text">{msg.replyTo.text}</span>
+                        </button>
+                      )}
+
+                      {/* Photo or Video attachment with Download button */}
+                      {msg.attachment && (
+                        <div className="rave-attachment">
+                          {msg.attachment.kind === 'image' ? (
+                            <img
+                              src={msg.attachment.url}
+                              alt={msg.attachment.name}
+                              className="rave-attach-img"
+                              loading="lazy"
+                              onClick={() => setLightboxImg(msg.attachment)}
+                            />
+                          ) : (
+                            <video
+                              src={msg.attachment.url}
+                              className="rave-attach-video"
+                              controls
+                              playsInline
+                              preload="metadata"
+                            />
+                          )}
+                          <a
+                            href={msg.attachment.downloadUrl || `${msg.attachment.url}?download=1`}
+                            download={msg.attachment.name}
+                            className="rave-download-pill"
+                          >
+                            <Download size={13} />
+                            <span>Скачать</span>
+                          </a>
+                        </div>
+                      )}
+
+                      {msg.text && <div className="rave-msg-text">{renderLinkified(msg.text)}</div>}
                     </div>
                   </div>
                 );
@@ -481,6 +678,27 @@ export default function RoomScreen({
 
             {typingUsers.length > 0 && (
               <div className="rave-typing">{typingUsers.join(', ')} печатает...</div>
+            )}
+
+            {/* Reply Preview Bar above input */}
+            {replyTo && (
+              <div className="rave-reply-bar">
+                <div className="rave-reply-bar-info">
+                  <Reply size={14} className="c-cyan" />
+                  <div className="rave-reply-bar-text">
+                    <strong>Ответ: {replyTo.name}</strong>
+                    <span>{replyTo.text}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="rave-reply-cancel"
+                  onClick={() => setReplyTo(null)}
+                  aria-label="Отменить ответ"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             )}
 
             {showReactions && (
@@ -509,14 +727,33 @@ export default function RoomScreen({
                 {voiceOn ? <Mic size={19} /> : <MicOff size={19} />}
               </button>
 
+              <button
+                type="button"
+                className="rave-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                title="Отправить фото или видео"
+                aria-label="Прикрепить фото или видео"
+              >
+                {uploading ? <Loader2 size={18} className="spin" /> : <Paperclip size={18} />}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                hidden
+                onChange={handleFileSelect}
+              />
+
               <div className="rave-pill-input-wrap">
                 <input
+                  ref={chatInputRef}
                   className="rave-pill-input"
                   type="text"
                   maxLength={1000}
                   value={chatText}
                   onChange={handleChatChange}
-                  placeholder="Сообщение..."
+                  placeholder={uploading ? 'Загрузка файла...' : 'Сообщение...'}
                   enterKeyHint="send"
                 />
                 <button
@@ -534,6 +771,7 @@ export default function RoomScreen({
                 className="rave-send-btn"
                 disabled={!chatText.trim()}
                 aria-label="Отправить"
+                onMouseDown={(e) => e.preventDefault()}
               >
                 <Send size={18} />
               </button>
@@ -541,6 +779,35 @@ export default function RoomScreen({
           </section>
         )}
       </div>
+
+      {/* Fullscreen Photo Lightbox with Download */}
+      {lightboxImg && (
+        <div className="rave-lightbox" onClick={() => setLightboxImg(null)}>
+          <div className="rave-lightbox-top" onClick={(e) => e.stopPropagation()}>
+            <a
+              href={lightboxImg.downloadUrl || `${lightboxImg.url}?download=1`}
+              download={lightboxImg.name}
+              className="rave-btn-primary"
+            >
+              <Download size={16} /> Скачать фото
+            </a>
+            <button
+              type="button"
+              className="rave-circle-btn"
+              onClick={() => setLightboxImg(null)}
+              aria-label="Закрыть"
+            >
+              <X size={20} />
+            </button>
+          </div>
+          <img
+            src={lightboxImg.url}
+            alt={lightboxImg.name}
+            className="rave-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }

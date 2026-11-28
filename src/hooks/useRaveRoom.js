@@ -4,7 +4,19 @@ const ICE_CONFIG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    {
+      urls: [
+        'turn:openrelay.metered.ca:80',
+        'turn:openrelay.metered.ca:443',
+        'turn:openrelay.metered.ca:443?transport=tcp',
+      ],
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
+  iceCandidatePoolSize: 4,
 };
 
 function getWsUrl() {
@@ -29,12 +41,14 @@ export function useRaveRoom({ onToast }) {
   const [screenSharerId, setScreenSharerId] = useState(null);
   const [screenStream, setScreenStream] = useState(null);
   const [voiceOn, setVoiceOn] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [localObjectUrl, setLocalObjectUrl] = useState(null);
+  const [countdownText, setCountdownText] = useState(null);
 
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const pendingActionRef = useRef(null);
-  const profileRef = useRef({ name: 'Гость', avatar: '🎬', color: '#38bdf8' });
+  const profileRef = useRef({ name: 'Муха', avatar: '❤️', color: '#38bdf8' });
   const roomCodeRef = useRef(null);
   const selfIdRef = useRef(null);
   const participantsRef = useRef([]);
@@ -42,10 +56,14 @@ export function useRaveRoom({ onToast }) {
   // WebRTC refs
   const localScreenStreamRef = useRef(null);
   const screenPeersRef = useRef(new Map());
+  const screenCandidatesRef = useRef(new Map());
+
   const localVoiceStreamRef = useRef(null);
   const voicePeersRef = useRef(new Map());
+  const voiceCandidatesRef = useRef(new Map());
   const voiceAudiosRef = useRef(new Map());
   const typingMapRef = useRef(new Map());
+  const countdownTimersRef = useRef([]);
 
   roomCodeRef.current = roomCode;
   selfIdRef.current = selfId;
@@ -59,7 +77,7 @@ export function useRaveRoom({ onToast }) {
     return false;
   }, []);
 
-  const closePeer = (map, peerId) => {
+  const closePeer = (map, candMap, peerId) => {
     const pc = map.get(peerId);
     if (pc) {
       try {
@@ -67,15 +85,17 @@ export function useRaveRoom({ onToast }) {
       } catch {}
       map.delete(peerId);
     }
+    if (candMap) candMap.delete(peerId);
   };
 
-  const closeAllPeers = (map) => {
+  const closeAllPeers = (map, candMap) => {
     for (const pc of map.values()) {
       try {
         pc.close();
       } catch {}
     }
     map.clear();
+    if (candMap) candMap.clear();
   };
 
   const attachRemoteVoiceAudio = useCallback((peerId, stream) => {
@@ -84,11 +104,31 @@ export function useRaveRoom({ onToast }) {
       audio = document.createElement('audio');
       audio.autoplay = true;
       audio.playsInline = true;
+      audio.setAttribute('playsinline', '');
+      audio.volume = 1.0;
       document.body.appendChild(audio);
       voiceAudiosRef.current.set(peerId, audio);
     }
     audio.srcObject = stream;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    }
   }, []);
+
+  const unlockRemoteAudio = useCallback(() => {
+    let anyFailed = false;
+    for (const audio of voiceAudiosRef.current.values()) {
+      audio.muted = false;
+      audio.play().catch(() => {
+        anyFailed = true;
+      });
+    }
+    setAudioBlocked(anyFailed);
+    if (!anyFailed) onToast?.('Звук голоса включён 🔊');
+  }, [onToast]);
 
   const removeRemoteVoiceAudio = useCallback((peerId) => {
     const audio = voiceAudiosRef.current.get(peerId);
@@ -99,11 +139,23 @@ export function useRaveRoom({ onToast }) {
     }
   }, []);
 
+  const flushCandidates = async (pc, candMap, peerId) => {
+    const list = candMap.get(peerId);
+    if (!list || list.length === 0) return;
+    candMap.delete(peerId);
+    for (const c of list) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(c));
+      } catch {}
+    }
+  };
+
+  // --- Screen Share WebRTC ---
   const startScreenPeerConnection = useCallback(
     async (targetId) => {
       const stream = localScreenStreamRef.current;
       if (!stream) return;
-      closePeer(screenPeersRef.current, targetId);
+      closePeer(screenPeersRef.current, screenCandidatesRef.current, targetId);
 
       const pc = new RTCPeerConnection(ICE_CONFIG);
       screenPeersRef.current.set(targetId, pc);
@@ -132,94 +184,189 @@ export function useRaveRoom({ onToast }) {
     [sendWs]
   );
 
-  const startVoicePeerConnection = useCallback(
-    async (targetId) => {
-      const stream = localVoiceStreamRef.current;
-      if (!stream) return;
-      closePeer(voicePeersRef.current, targetId);
+  // --- Voice Chat WebRTC (Bi-directional, renegotiation-safe) ---
+  const getOrCreateVoicePeer = useCallback(
+    (peerId) => {
+      let pc = voicePeersRef.current.get(peerId);
+      if (pc && pc.signalingState !== 'closed' && pc.connectionState !== 'failed') {
+        return pc;
+      }
 
-      const pc = new RTCPeerConnection(ICE_CONFIG);
-      voicePeersRef.current.set(targetId, pc);
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      closePeer(voicePeersRef.current, voiceCandidatesRef.current, peerId);
+      pc = new RTCPeerConnection(ICE_CONFIG);
+      voicePeersRef.current.set(peerId, pc);
 
-      pc.ontrack = (e) => attachRemoteVoiceAudio(targetId, e.streams[0]);
+      pc.ontrack = (e) => {
+        const remoteStream = e.streams?.[0] || new MediaStream([e.track]);
+        attachRemoteVoiceAudio(peerId, remoteStream);
+      };
+
       pc.onicecandidate = (e) => {
         if (e.candidate) {
           sendWs({
             type: 'webrtc_signal',
-            targetId,
+            targetId: peerId,
             channel: 'voice',
             signal: { type: 'candidate', candidate: e.candidate },
           });
         }
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendWs({
-        type: 'webrtc_signal',
-        targetId,
-        channel: 'voice',
-        signal: { type: 'offer', sdp: offer },
-      });
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed') {
+          if (localVoiceStreamRef.current) {
+            pc.restartIce?.();
+          }
+        }
+      };
+
+      return pc;
     },
     [attachRemoteVoiceAudio, sendWs]
   );
 
+  const negotiateVoiceWithPeer = useCallback(
+    async (targetId) => {
+      const stream = localVoiceStreamRef.current;
+      if (!stream) return;
+
+      const pc = getOrCreateVoicePeer(targetId);
+      const audioTrack = stream.getAudioTracks()[0];
+      if (audioTrack) {
+        const existingSender = pc.getSenders().find((s) => s.track && s.track.kind === 'audio');
+        if (existingSender) {
+          await existingSender.replaceTrack(audioTrack);
+        } else {
+          pc.addTrack(audioTrack, stream);
+        }
+      }
+
+      try {
+        const offer = await pc.createOffer({ offerToReceiveAudio: true });
+        await pc.setLocalDescription(offer);
+        sendWs({
+          type: 'webrtc_signal',
+          targetId,
+          channel: 'voice',
+          signal: { type: 'offer', sdp: offer },
+        });
+      } catch {}
+    },
+    [getOrCreateVoicePeer, sendWs]
+  );
+
   const handleWebRTCSignal = useCallback(
     async (fromId, channel, signal) => {
-      const peersMap = channel === 'voice' ? voicePeersRef.current : screenPeersRef.current;
-      let pc = peersMap.get(fromId);
+      if (channel === 'screen') {
+        let pc = screenPeersRef.current.get(fromId);
+        if (signal.type === 'offer') {
+          closePeer(screenPeersRef.current, screenCandidatesRef.current, fromId);
+          pc = new RTCPeerConnection(ICE_CONFIG);
+          screenPeersRef.current.set(fromId, pc);
+
+          pc.ontrack = (e) => setScreenStream(e.streams[0]);
+          pc.onicecandidate = (e) => {
+            if (e.candidate) {
+              sendWs({
+                type: 'webrtc_signal',
+                targetId: fromId,
+                channel: 'screen',
+                signal: { type: 'candidate', candidate: e.candidate },
+              });
+            }
+          };
+
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushCandidates(pc, screenCandidatesRef.current, fromId);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendWs({
+            type: 'webrtc_signal',
+            targetId: fromId,
+            channel: 'screen',
+            signal: { type: 'answer', sdp: answer },
+          });
+        } else if (signal.type === 'answer' && pc) {
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushCandidates(pc, screenCandidatesRef.current, fromId);
+        } else if (signal.type === 'candidate') {
+          if (pc && pc.remoteDescription) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            } catch {}
+          } else {
+            const list = screenCandidatesRef.current.get(fromId) || [];
+            list.push(signal.candidate);
+            screenCandidatesRef.current.set(fromId, list);
+          }
+        }
+        return;
+      }
+
+      // Voice channel — keeps existing tracks intact during renegotiation!
+      const pc = getOrCreateVoicePeer(fromId);
 
       if (signal.type === 'offer') {
-        closePeer(peersMap, fromId);
-        pc = new RTCPeerConnection(ICE_CONFIG);
-        peersMap.set(fromId, pc);
-
-        if (channel === 'voice' && localVoiceStreamRef.current) {
-          localVoiceStreamRef.current
-            .getTracks()
-            .forEach((t) => pc.addTrack(t, localVoiceStreamRef.current));
+        // Polite collision handling
+        if (pc.signalingState !== 'stable') {
+          try {
+            await pc.setLocalDescription({ type: 'rollback' });
+          } catch {}
         }
 
-        pc.ontrack = (e) => {
-          if (channel === 'screen') {
-            setScreenStream(e.streams[0]);
-          } else {
-            attachRemoteVoiceAudio(fromId, e.streams[0]);
-          }
-        };
-
-        pc.onicecandidate = (e) => {
-          if (e.candidate) {
-            sendWs({
-              type: 'webrtc_signal',
-              targetId: fromId,
-              channel,
-              signal: { type: 'candidate', candidate: e.candidate },
-            });
-          }
-        };
-
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        await flushCandidates(pc, voiceCandidatesRef.current, fromId);
+
+        // Ensure our local voice track (if active) is attached to the answer
+        if (localVoiceStreamRef.current) {
+          const audioTrack = localVoiceStreamRef.current.getAudioTracks()[0];
+          if (audioTrack) {
+            const existingSender = pc.getSenders().find((s) => s.track && s.track.kind === 'audio');
+            if (existingSender) {
+              await existingSender.replaceTrack(audioTrack);
+            } else {
+              pc.addTrack(audioTrack, localVoiceStreamRef.current);
+            }
+          }
+        }
+
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         sendWs({
           type: 'webrtc_signal',
           targetId: fromId,
-          channel,
+          channel: 'voice',
           signal: { type: 'answer', sdp: answer },
         });
-      } else if (signal.type === 'answer' && pc) {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-      } else if (signal.type === 'candidate' && pc) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-        } catch {}
+      } else if (signal.type === 'answer') {
+        if (pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushCandidates(pc, voiceCandidatesRef.current, fromId);
+        }
+      } else if (signal.type === 'candidate') {
+        if (pc.remoteDescription) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+          } catch {}
+        } else {
+          const list = voiceCandidatesRef.current.get(fromId) || [];
+          list.push(signal.candidate);
+          voiceCandidatesRef.current.set(fromId, list);
+        }
       }
     },
-    [attachRemoteVoiceAudio, sendWs]
+    [getOrCreateVoicePeer, sendWs]
   );
+
+  const runCountdown = useCallback(() => {
+    countdownTimersRef.current.forEach(clearTimeout);
+    countdownTimersRef.current = [];
+    setCountdownText('3');
+    countdownTimersRef.current.push(setTimeout(() => setCountdownText('2'), 950));
+    countdownTimersRef.current.push(setTimeout(() => setCountdownText('1'), 1900));
+    countdownTimersRef.current.push(setTimeout(() => setCountdownText('ЖМИ PLAY! ▶'), 2850));
+    countdownTimersRef.current.push(setTimeout(() => setCountdownText(null), 4100));
+  }, []);
 
   const spawnReaction = useCallback((emoji) => {
     const id = Math.random().toString(36).slice(2);
@@ -289,14 +436,14 @@ export function useRaveRoom({ onToast }) {
             data.participant &&
             data.participant.id !== selfIdRef.current
           ) {
-            startVoicePeerConnection(data.participant.id);
+            negotiateVoiceWithPeer(data.participant.id);
           }
           break;
 
         case 'participant_left':
           setParticipants(data.participants || []);
-          closePeer(screenPeersRef.current, data.userId);
-          closePeer(voicePeersRef.current, data.userId);
+          closePeer(screenPeersRef.current, screenCandidatesRef.current, data.userId);
+          closePeer(voicePeersRef.current, voiceCandidatesRef.current, data.userId);
           removeRemoteVoiceAudio(data.userId);
           break;
 
@@ -315,6 +462,10 @@ export function useRaveRoom({ onToast }) {
             setPlayback(data.playback);
             setSyncSignal((s) => s + 1);
           }
+          break;
+
+        case 'countdown_sync':
+          runCountdown();
           break;
 
         case 'chat_message':
@@ -347,7 +498,7 @@ export function useRaveRoom({ onToast }) {
 
         case 'screen_share_stopped':
           setScreenSharerId(null);
-          closeAllPeers(screenPeersRef.current);
+          closeAllPeers(screenPeersRef.current, screenCandidatesRef.current);
           setScreenStream(null);
           setMedia((prev) => (prev && prev.type === 'screen' ? null : prev));
           break;
@@ -363,12 +514,13 @@ export function useRaveRoom({ onToast }) {
     },
     [
       handleWebRTCSignal,
+      negotiateVoiceWithPeer,
       onToast,
       refreshTypingUsers,
       removeRemoteVoiceAudio,
+      runCountdown,
       spawnReaction,
       startScreenPeerConnection,
-      startVoicePeerConnection,
     ]
   );
 
@@ -425,11 +577,7 @@ export function useRaveRoom({ onToast }) {
       profileRef.current = profile;
       setLobbyError('');
       connectWs(() => {
-        sendWs({
-          type: 'create_room',
-          ...profile,
-          maxUsers: capacity,
-        });
+        sendWs({ type: 'create_room', ...profile, maxUsers: capacity });
       });
     },
     [connectWs, sendWs]
@@ -445,11 +593,7 @@ export function useRaveRoom({ onToast }) {
       profileRef.current = profile;
       setLobbyError('');
       connectWs(() => {
-        sendWs({
-          type: 'join_room',
-          code: cleanCode,
-          ...profile,
-        });
+        sendWs({ type: 'join_room', code: cleanCode, ...profile });
       });
     },
     [connectWs, sendWs]
@@ -461,7 +605,7 @@ export function useRaveRoom({ onToast }) {
         localScreenStreamRef.current.getTracks().forEach((t) => t.stop());
         localScreenStreamRef.current = null;
       }
-      closeAllPeers(screenPeersRef.current);
+      closeAllPeers(screenPeersRef.current, screenCandidatesRef.current);
       setScreenStream(null);
       if (notifyServer && screenSharerId === selfIdRef.current) {
         setScreenSharerId(null);
@@ -521,7 +665,7 @@ export function useRaveRoom({ onToast }) {
         localVoiceStreamRef.current = null;
       }
       setVoiceOn(false);
-      closeAllPeers(voicePeersRef.current);
+      closeAllPeers(voicePeersRef.current, voiceCandidatesRef.current);
       for (const peerId of Array.from(voiceAudiosRef.current.keys())) {
         removeRemoteVoiceAudio(peerId);
       }
@@ -533,41 +677,69 @@ export function useRaveRoom({ onToast }) {
   );
 
   const toggleVoiceChat = useCallback(async () => {
+    // Also unlock any blocked remote audio on user gesture
+    for (const audio of voiceAudiosRef.current.values()) {
+      audio.play().catch(() => {});
+    }
+    setAudioBlocked(false);
+
+    // If we already acquired mic stream, just toggle mute smoothly without dropping connection!
     if (localVoiceStreamRef.current) {
-      stopVoiceChat(true);
-      onToast?.('Микрофон выключен');
-      return;
+      const track = localVoiceStreamRef.current.getAudioTracks()[0];
+      if (track) {
+        const nextEnabled = !track.enabled;
+        track.enabled = nextEnabled;
+        setVoiceOn(nextEnabled);
+        sendWs({ type: 'voice_state', voiceOn: nextEnabled });
+        onToast?.(nextEnabled ? 'Микрофон включён 🎙️' : 'Микрофон выключен 🔇');
+        return;
+      }
     }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      onToast?.('Микрофон работает по HTTPS (на Railway заработает сразу!)');
+      onToast?.('Микрофон работает только по HTTPS (открой сайт через Railway)');
       return;
     }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
       localVoiceStreamRef.current = stream;
       setVoiceOn(true);
       sendWs({ type: 'voice_state', voiceOn: true });
       onToast?.('Микрофон включён 🎙️');
 
-      participantsRef.current.forEach((p) => {
+      for (const p of participantsRef.current) {
         if (p.id !== selfIdRef.current) {
-          startVoicePeerConnection(p.id);
+          await negotiateVoiceWithPeer(p.id);
         }
-      });
-    } catch {
-      onToast?.('Нет доступа к микрофону');
+      }
+    } catch (err) {
+      if (err && err.name === 'NotAllowedError') {
+        onToast?.('Разреши доступ к микрофону в настройках браузера');
+      } else {
+        onToast?.('Не удалось включить микрофон');
+      }
     }
-  }, [onToast, sendWs, startVoicePeerConnection, stopVoiceChat]);
+  }, [negotiateVoiceWithPeer, onToast, sendWs]);
 
   const leaveRoom = useCallback(() => {
     stopScreenShare(false);
     stopVoiceChat(false);
     setRoomCode(null);
     setMedia(null);
+    setHistory([]);
     setPlayback(null);
     setMessages([]);
     setParticipants([]);
     setTypingUsers([]);
+    setCountdownText(null);
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -633,13 +805,47 @@ export function useRaveRoom({ onToast }) {
     onToast?.('Синхронизировано');
   }, [onToast, sendWs]);
 
+  const startCountdown = useCallback(() => {
+    sendWs({ type: 'countdown_sync' });
+  }, [sendWs]);
+
   const sendChatMessage = useCallback(
-    (text) => {
+    (text, { replyTo = null, attachment = null } = {}) => {
       const clean = String(text || '').trim();
-      if (!clean) return;
-      sendWs({ type: 'chat_message', text: clean });
+      if (!clean && !attachment) return;
+      sendWs({ type: 'chat_message', text: clean, replyTo, attachment });
     },
     [sendWs]
+  );
+
+  const uploadChatFile = useCallback(
+    async (file) => {
+      if (!file) return null;
+      if (file.size > 45 * 1024 * 1024) {
+        onToast?.('Файл больше 45 МБ — выбери файл поменьше');
+        return null;
+      }
+      try {
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name || 'media'),
+          },
+          body: file,
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          onToast?.(err.error || 'Не удалось загрузить файл');
+          return null;
+        }
+        return await res.json();
+      } catch {
+        onToast?.('Ошибка сети при загрузке файла');
+        return null;
+      }
+    },
+    [onToast]
   );
 
   const sendTyping = useCallback(
@@ -659,6 +865,7 @@ export function useRaveRoom({ onToast }) {
   useEffect(() => {
     return () => {
       clearTimeout(reconnectTimerRef.current);
+      countdownTimersRef.current.forEach(clearTimeout);
       if (wsRef.current) wsRef.current.close();
     };
   }, []);
@@ -681,7 +888,9 @@ export function useRaveRoom({ onToast }) {
     screenSharerId,
     screenStream,
     voiceOn,
+    audioBlocked,
     localObjectUrl,
+    countdownText,
     createRoom,
     joinRoom,
     leaveRoom,
@@ -689,11 +898,14 @@ export function useRaveRoom({ onToast }) {
     selectLocalFile,
     sendPlaybackSync,
     requestSync,
+    startCountdown,
     sendChatMessage,
+    uploadChatFile,
     sendTyping,
     sendReaction,
     startScreenShare,
     stopScreenShare,
     toggleVoiceChat,
+    unlockRemoteAudio,
   };
 }

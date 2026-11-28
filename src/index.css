@@ -1643,6 +1643,365 @@ button {
   opacity: 0.4;
 }
 
+/* ================= МУХА & АЗЕЛЯ BRANDING & NEW CHAT UI ================= */
+.love-mark {
+  background: linear-gradient(135deg, #ec4899 0%, #7c3aed 55%, #2563eb 100%);
+  box-shadow: 0 10px 30px rgba(236, 72, 153, 0.42);
+}
+
+.love-title {
+  font-size: 26px;
+  letter-spacing: -0.6px;
+  background: linear-gradient(135deg, #fff 0%, #fbcfe8 55%, #bae6fd 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.couple-quick-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.couple-btn {
+  background: var(--surface-2);
+  border: 1.5px solid var(--border);
+  color: #fff;
+  border-radius: 13px;
+  padding: 11px 10px;
+  font-size: 14.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.15s, background 0.15s;
+}
+
+.couple-btn:active {
+  transform: scale(0.96);
+}
+
+.couple-btn.active-muha {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.couple-btn.active-azelya {
+  border-color: #f472b6;
+  background: rgba(244, 114, 182, 0.18);
+}
+
+.topbar-center-brand {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: -0.2px;
+  background: linear-gradient(90deg, #fbcfe8, #bae6fd);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  white-space: nowrap;
+}
+
+@media (max-width: 380px) {
+  .topbar-center-brand {
+    display: none;
+  }
+}
+
+/* Mobile keyboard open mode: keep mini-video visible & maximize chat! */
+.rave-room.kb-open .rave-topbar,
+.rave-room.kb-open .rave-participants-bar,
+.rave-room.kb-open .rave-now-playing,
+.rave-room.kb-open .rave-waiting-banner {
+  display: none;
+}
+
+.rave-room.kb-open .rave-stage {
+  height: 118px;
+  max-height: 24dvh;
+  aspect-ratio: auto;
+  transition: height 0.18s ease;
+}
+
+.rave-room.kb-open .rave-empty-stage p,
+.rave-room.kb-open .rave-empty-ring {
+  display: none;
+}
+
+.rave-room.kb-open .rave-empty-stage {
+  padding: 8px;
+}
+
+.rave-room.kb-open .rave-empty-stage h2 {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+/* Audio unlock button for mobile browsers */
+.rave-audio-unlock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 10px 14px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  border-radius: 14px;
+  color: #86efac;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Countdown 3-2-1 overlay for third-party sites */
+.rave-countdown-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--rave-grad);
+  border: none;
+  color: #fff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rave-countdown-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 22;
+  pointer-events: none;
+}
+
+.rave-countdown-num {
+  font-size: 56px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 6px 30px rgba(56, 189, 248, 0.85);
+  animation: countPop 0.35s ease-out;
+}
+
+@keyframes countPop {
+  from { transform: scale(0.5); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+/* Redesigned Chat Bubbles, Replies, Photos & Videos */
+.rave-msg-row {
+  transition: transform 0.15s ease, background 0.25s ease;
+  border-radius: 16px;
+}
+
+.rave-msg-row.highlighted .rave-msg-bubble {
+  box-shadow: 0 0 0 2px var(--rave-cyan);
+}
+
+.rave-msg-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.msg-reply-icon {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.msg-reply-icon:hover {
+  color: #fff;
+  opacity: 1;
+}
+
+.rave-reply-quote {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
+  border-left: 3px solid var(--rave-cyan);
+  border-radius: 8px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+
+.rq-author {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rave-cyan);
+}
+
+.rq-text {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rave-reply-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #10101a;
+  border-top: 1px solid rgba(56, 189, 248, 0.28);
+  flex-shrink: 0;
+}
+
+.rave-reply-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.rave-reply-bar-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rave-reply-bar-text strong {
+  font-size: 12px;
+  color: var(--rave-cyan);
+}
+
+.rave-reply-bar-text span {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rave-reply-cancel {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rave-attach-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rave-attach-btn:active {
+  transform: scale(0.92);
+}
+
+/* Chat Photo & Video Attachments */
+.rave-attachment {
+  position: relative;
+  margin: 4px 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rave-attach-img {
+  width: 100%;
+  max-width: 240px;
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: 12px;
+  display: block;
+  cursor: pointer;
+  background: #000;
+}
+
+.rave-attach-video {
+  width: 100%;
+  max-width: 260px;
+  max-height: 260px;
+  border-radius: 12px;
+  display: block;
+  background: #000;
+}
+
+.rave-download-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  text-decoration: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.rave-download-pill:hover {
+  border-color: var(--rave-cyan);
+  color: #fff;
+}
+
+/* Fullscreen Photo Lightbox */
+.rave-lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.92);
+  backdrop-filter: blur(10px);
+  z-index: 3500;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.rave-lightbox-top {
+  position: fixed;
+  top: calc(14px + var(--safe-top));
+  left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rave-lightbox-img {
+  max-width: 96vw;
+  max-height: 82dvh;
+  border-radius: 14px;
+  object-fit: contain;
+}
+
 /* ================= DESKTOP / LANDSCAPE ================= */
 @media (min-width: 900px) {
   .rave-room-layout {

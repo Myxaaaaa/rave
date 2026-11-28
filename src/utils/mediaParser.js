@@ -67,7 +67,67 @@ export function parseMediaInput(rawInput, customTitle = '') {
     };
   }
 
-  // 2. HLS (.m3u8)
+  // 2. VK Video / VK Clips (with js_api=1 for full Play/Pause/Seek sync!)
+  if (
+    host === 'vk.com' ||
+    host === 'vkvideo.ru' ||
+    host === 'm.vk.com' ||
+    host === 'm.vkvideo.ru' ||
+    host === 'vk.ru'
+  ) {
+    // Already video_ext.php
+    if (pathname.includes('video_ext.php')) {
+      urlObj.searchParams.set('js_api', '1');
+      if (!urlObj.searchParams.get('hd')) urlObj.searchParams.set('hd', '2');
+      return {
+        type: 'vk',
+        url: urlObj.toString(),
+        title: customTitle || 'VK Видео',
+        badge: 'VK Видео • полная синхронизация',
+      };
+    }
+
+    const m = input.match(/(?:video|clip)(-?\d+)_(\d+)/);
+    if (m) {
+      const hashParam = urlObj.searchParams.get('hash')
+        ? `&hash=${encodeURIComponent(urlObj.searchParams.get('hash'))}`
+        : '';
+      return {
+        type: 'vk',
+        url: `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2&js_api=1${hashParam}`,
+        title: customTitle || 'VK Видео',
+        badge: 'VK Видео • полная синхронизация',
+      };
+    }
+  }
+
+  // 3. Rutube (with postMessage API sync!)
+  if (host === 'rutube.ru' || host === 'm.rutube.ru') {
+    const m = pathname.match(/\/(?:video|play\/embed)\/([a-zA-Z0-9]+)/);
+    if (m) {
+      return {
+        type: 'rutube',
+        url: `https://rutube.ru/play/embed/${m[1]}/`,
+        title: customTitle || 'Rutube видео',
+        badge: 'Rutube • полная синхронизация',
+      };
+    }
+  }
+
+  // 4. Vimeo (with postMessage API sync!)
+  if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+    const m = pathname.match(/\/(?:video\/)?(\d+)/);
+    if (m) {
+      return {
+        type: 'vimeo',
+        url: `https://player.vimeo.com/video/${m[1]}?api=1`,
+        title: customTitle || 'Vimeo видео',
+        badge: 'Vimeo • полная синхронизация',
+      };
+    }
+  }
+
+  // 5. HLS (.m3u8)
   if (/\.m3u8(\?|$)/i.test(input)) {
     return {
       type: 'hls',
@@ -77,7 +137,7 @@ export function parseMediaInput(rawInput, customTitle = '') {
     };
   }
 
-  // 3. Direct video (.mp4, .webm, .ogg, .mov)
+  // 6. Direct video (.mp4, .webm, .ogg, .mov)
   if (/\.(mp4|webm|ogg|mov|m4v)(\?|$)/i.test(input)) {
     return {
       type: 'video',
@@ -85,45 +145,6 @@ export function parseMediaInput(rawInput, customTitle = '') {
       title: customTitle || decodeURIComponent(pathname.split('/').pop() || 'Видео'),
       badge: 'Прямое видео • полная синхронизация',
     };
-  }
-
-  // 4. Vimeo
-  if (host === 'vimeo.com') {
-    const m = pathname.match(/\/(\d+)/);
-    if (m) {
-      return {
-        type: 'iframe',
-        url: `https://player.vimeo.com/video/${m[1]}`,
-        title: customTitle || 'Vimeo видео',
-        badge: 'Vimeo • встроенный плеер',
-      };
-    }
-  }
-
-  // 5. Rutube
-  if (host === 'rutube.ru') {
-    const m = pathname.match(/\/video\/([a-zA-Z0-9]+)/);
-    if (m) {
-      return {
-        type: 'iframe',
-        url: `https://rutube.ru/play/embed/${m[1]}/`,
-        title: customTitle || 'Rutube видео',
-        badge: 'Rutube • встроенный плеер',
-      };
-    }
-  }
-
-  // 6. VK Video
-  if (host === 'vk.com' || host === 'vkvideo.ru' || host === 'm.vk.com') {
-    const m = input.match(/video(-?\d+)_(\d+)/);
-    if (m) {
-      return {
-        type: 'iframe',
-        url: `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`,
-        title: customTitle || 'VK Видео',
-        badge: 'VK Видео • встроенный плеер',
-      };
-    }
   }
 
   // 7. Dailymotion
@@ -137,7 +158,7 @@ export function parseMediaInput(rawInput, customTitle = '') {
         type: 'iframe',
         url: `https://www.dailymotion.com/embed/video/${m[1]}`,
         title: customTitle || 'Dailymotion видео',
-        badge: 'Dailymotion • встроенный плеер',
+        badge: 'Dailymotion • встроенный плеер + общий старт',
       };
     }
   }
@@ -150,7 +171,7 @@ export function parseMediaInput(rawInput, customTitle = '') {
         type: 'iframe',
         url: `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(window.location.hostname)}`,
         title: customTitle || `Twitch: ${channel}`,
-        badge: 'Twitch • встроенный плеер',
+        badge: 'Twitch • прямой эфир',
       };
     }
   }
@@ -160,7 +181,7 @@ export function parseMediaInput(rawInput, customTitle = '') {
     type: 'iframe',
     url: input,
     title: customTitle || host,
-    badge: `Сайт (${host}) • встроенное окно`,
+    badge: `Сайт (${host}) • плеер + синхронный старт 3-2-1`,
   };
 }
 

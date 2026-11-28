@@ -7,10 +7,22 @@ const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DIST_DIR = path.join(__dirname, 'dist');
+const UPLOAD_DIR = path.join(os.tmpdir(), 'rave-muha-azelya-uploads');
+const MAX_UPLOAD_BYTES = 45 * 1024 * 1024; // 45 MB
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
 const app = express();
 
 // Required behind Railway / reverse proxies for accurate protocol & IPs
 app.set('trust proxy', 1);
+
+// In-memory metadata for uploaded chat media
+const uploadedMedia = new Map();
+
+function generateId() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
 
 // Healthcheck endpoint for Railway
 app.get('/health', (_req, res) => {
@@ -20,6 +32,131 @@ app.get('/health', (_req, res) => {
     uptime: Math.floor(process.uptime()),
   });
 });
+
+// Upload photo or video for chat (raw binary body, zero extra dependencies)
+app.post('/api/upload', (req, res) => {
+  const mime = String(req.headers['content-type'] || 'application/octet-stream')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+
+  if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+    return res.status(400).json({ error: 'Можно отправлять только фото и видео' });
+  }
+
+  const rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'media')).slice(0, 120);
+  const safeName = rawName.replace(/[^a-zA-Z0-9а-яА-ЯёЁ._ -]/g, '_') || 'media';
+  const id = generateId();
+  const ext = path.extname(safeName) || (mime.startsWith('video/') ? '.mp4' : '.jpg');
+  const filePath = path.join(UPLOAD_DIR, `${id}${ext}`);
+
+  let totalBytes = 0;
+  let aborted = false;
+  const writeStream = fs.createWriteStream(filePath);
+
+  req.on('data', (chunk) => {
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_UPLOAD_BYTES) {
+      aborted = true;
+      writeStream.destroy();
+      fs.unlink(filePath, () => {});
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Файл слишком большой (максимум 45 МБ)' });
+      }
+      req.destroy();
+      return;
+    }
+    writeStream.write(chunk);
+  });
+
+  req.on('end', () => {
+    if (aborted) return;
+    writeStream.end(() => {
+      const kind = mime.startsWith('video/') ? 'video' : 'image';
+      const meta = {
+        id,
+        filePath,
+        mime,
+        kind,
+        name: safeName,
+        size: totalBytes,
+        createdAt: Date.now(),
+      };
+      uploadedMedia.set(id, meta);
+
+      res.json({
+        id,
+        url: `/api/media/${id}`,
+        downloadUrl: `/api/media/${id}?download=1`,
+        mime,
+        kind,
+        name: safeName,
+        size: totalBytes,
+      });
+    });
+  });
+
+  req.on('error', () => {
+    aborted = true;
+    writeStream.destroy();
+    fs.unlink(filePath, () => {});
+  });
+});
+
+// Serve & download uploaded chat media with Range support for mobile video playback
+app.get('/api/media/:id', (req, res) => {
+  const meta = uploadedMedia.get(req.params.id);
+  if (!meta || !fs.existsSync(meta.filePath)) {
+    return res.status(404).send('Файл не найден или срок хранения истёк');
+  }
+
+  const stat = fs.statSync(meta.filePath);
+  const fileSize = stat.size;
+  const isDownload = req.query.download === '1';
+
+  res.setHeader('Content-Type', meta.mime);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+
+  if (isDownload) {
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`
+    );
+    res.setHeader('Content-Length', fileSize);
+    return fs.createReadStream(meta.filePath).pipe(res);
+  }
+
+  const range = req.headers.range;
+  if (range) {
+    const parts = range.replace(/bytes=/, '').split('-');
+    const start = parseInt(parts[0], 10);
+    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    if (Number.isNaN(start) || start >= fileSize) {
+      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.end();
+    }
+    const chunkSize = end - start + 1;
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+    res.setHeader('Content-Length', chunkSize);
+    return fs.createReadStream(meta.filePath, { start, end }).pipe(res);
+  }
+
+  res.setHeader('Content-Length', fileSize);
+  return fs.createReadStream(meta.filePath).pipe(res);
+});
+
+// Clean up uploaded media older than 3 hours
+setInterval(() => {
+  const cutoff = Date.now() - 3 * 60 * 60 * 1000;
+  for (const [id, meta] of uploadedMedia.entries()) {
+    if (meta.createdAt < cutoff) {
+      fs.unlink(meta.filePath, () => {});
+      uploadedMedia.delete(id);
+    }
+  }
+}, 20 * 60 * 1000);
 
 // In-memory room storage
 const rooms = new Map();
@@ -31,10 +168,6 @@ function generateRoomCode() {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
   return rooms.has(code) ? generateRoomCode() : code;
-}
-
-function generateId() {
-  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
 
 function getEffectiveTime(playback) {
@@ -137,7 +270,8 @@ app.get('/api/yt-search', async (req, res) => {
 
     const data = JSON.parse(match[1]);
     const sections =
-      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+        ?.contents || [];
 
     const items = [];
     for (const sec of sections) {
@@ -256,7 +390,7 @@ wss.on('connection', (ws) => {
       leaveCurrentRoom();
 
       const name = String(data.name || 'Гость').trim().slice(0, 24) || 'Гость';
-      const avatar = String(data.avatar || '🎬').slice(0, 4);
+      const avatar = String(data.avatar || '❤️').slice(0, 4);
       const color = String(data.color || '#38bdf8').slice(0, 20);
       const requestedCode = String(data.code || '')
         .trim()
@@ -266,7 +400,8 @@ wss.on('connection', (ws) => {
 
       let room;
       if (type === 'create_room') {
-        const code = requestedCode && !rooms.has(requestedCode) ? requestedCode : generateRoomCode();
+        const code =
+          requestedCode && !rooms.has(requestedCode) ? requestedCode : generateRoomCode();
         const maxUsers = Math.min(8, Math.max(2, Number(data.maxUsers) || 2));
         room = {
           code,
@@ -428,6 +563,16 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (type === 'countdown_sync') {
+      broadcast(room, {
+        type: 'countdown_sync',
+        byName: sender.name,
+        startAt: Date.now() + 3000,
+      });
+      pushSystemMessage(room, `${sender.name} запустил(а) общий старт 3-2-1 🎬`);
+      return;
+    }
+
     if (type === 'request_sync') {
       sendJson(ws, {
         type: 'sync_state',
@@ -445,7 +590,30 @@ wss.on('connection', (ws) => {
 
     if (type === 'chat_message') {
       const text = String(data.text || '').trim().slice(0, 1000);
-      if (!text) return;
+      const attachment =
+        data.attachment && data.attachment.url
+          ? {
+              id: String(data.attachment.id || ''),
+              url: String(data.attachment.url),
+              downloadUrl: String(data.attachment.downloadUrl || data.attachment.url),
+              name: String(data.attachment.name || 'media').slice(0, 120),
+              mime: String(data.attachment.mime || ''),
+              kind: data.attachment.kind === 'video' ? 'video' : 'image',
+              size: Number(data.attachment.size) || 0,
+            }
+          : null;
+
+      if (!text && !attachment) return;
+
+      const replyTo =
+        data.replyTo && data.replyTo.id
+          ? {
+              id: String(data.replyTo.id),
+              name: String(data.replyTo.name || '').slice(0, 32),
+              text: String(data.replyTo.text || '').slice(0, 140),
+              mediaKind: data.replyTo.mediaKind || null,
+            }
+          : null;
 
       const msg = {
         id: generateId(),
@@ -455,6 +623,8 @@ wss.on('connection', (ws) => {
         avatar: sender.avatar,
         color: sender.color,
         text,
+        attachment,
+        replyTo,
         timestamp: Date.now(),
       };
 
@@ -577,7 +747,7 @@ function getLocalIPs() {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n🎬 Rave server listening on port ${PORT}`);
+  console.log(`\n❤️ Муха & Азеля (Rave) запущен на порту ${PORT}`);
   if (!process.env.RAILWAY_ENVIRONMENT) {
     console.log(`   Local:  http://localhost:${PORT}`);
     getLocalIPs().forEach((ip) => {
@@ -586,7 +756,6 @@ server.listen(PORT, '0.0.0.0', () => {
   }
 });
 
-// Graceful shutdown for Railway deploys
 function shutdown() {
   clearInterval(heartbeatInterval);
   wss.clients.forEach((ws) => ws.close());
