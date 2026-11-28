@@ -34,6 +34,7 @@ body,
   color: var(--text);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   overflow: hidden;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -368,6 +369,10 @@ button {
 
 /* ================= ROOM SCREEN (RAVE MOBILE UI) ================= */
 .rave-room {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -463,7 +468,7 @@ button {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 43dvh;
+  max-height: 34dvh;
   background: #000;
   overflow: hidden;
 }
@@ -1705,33 +1710,10 @@ button {
   }
 }
 
-/* Mobile keyboard open mode: keep mini-video visible & maximize chat! */
-.rave-room.kb-open .rave-topbar,
-.rave-room.kb-open .rave-participants-bar,
-.rave-room.kb-open .rave-now-playing,
-.rave-room.kb-open .rave-waiting-banner {
-  display: none;
-}
-
-.rave-room.kb-open .rave-stage {
-  height: 118px;
-  max-height: 24dvh;
-  aspect-ratio: auto;
-  transition: height 0.18s ease;
-}
-
-.rave-room.kb-open .rave-empty-stage p,
-.rave-room.kb-open .rave-empty-ring {
-  display: none;
-}
-
-.rave-room.kb-open .rave-empty-stage {
-  padding: 8px;
-}
-
-.rave-room.kb-open .rave-empty-stage h2 {
-  font-size: 14px;
-  margin-bottom: 6px;
+/* Mobile keyboard: keep video pinned & clean, never jumping or flying away */
+.rave-room .rave-chat-list {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Audio unlock button for mobile browsers */

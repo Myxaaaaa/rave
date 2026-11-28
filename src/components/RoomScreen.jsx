@@ -83,8 +83,7 @@ export default function RoomScreen({
   const [uploading, setUploading] = useState(false);
   const [lightboxImg, setLightboxImg] = useState(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [appHeight, setAppHeight] = useState(null);
+  const [vpBox, setVpBox] = useState(null);
 
   const roomRef = useRef(null);
   const playerRef = useRef(null);
@@ -97,30 +96,29 @@ export default function RoomScreen({
   const prevMsgCountRef = useRef(messages.length);
   const touchStartRef = useRef({ x: 0, y: 0 });
 
-  // Mobile keyboard & iOS visualViewport fix — chat never collapses when typing!
+  // Pin room strictly to visualViewport so video NEVER flies off-screen when mobile keyboard opens
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
 
-    const handleViewport = () => {
-      const vh = Math.round(vv.height);
-      setAppHeight(vh);
-      const isKb = window.innerHeight - vh > 130;
-      setKeyboardOpen(isKb);
-      if (isKb) {
-        window.scrollTo(0, 0);
+    const syncViewport = () => {
+      setVpBox({
+        top: Math.max(0, Math.round(vv.offsetTop)),
+        height: Math.round(vv.height),
+      });
+      if (window.innerHeight - vv.height > 120) {
         setTimeout(() => {
           messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
-        }, 60);
+        }, 50);
       }
     };
 
-    handleViewport();
-    vv.addEventListener('resize', handleViewport);
-    vv.addEventListener('scroll', handleViewport);
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
     return () => {
-      vv.removeEventListener('resize', handleViewport);
-      vv.removeEventListener('scroll', handleViewport);
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
     };
   }, []);
 
@@ -287,8 +285,12 @@ export default function RoomScreen({
   return (
     <div
       ref={roomRef}
-      className={`rave-room ${isFullscreen ? 'is-fullscreen' : ''} ${keyboardOpen ? 'kb-open' : ''}`}
-      style={!isFullscreen && appHeight ? { height: `${appHeight}px` } : undefined}
+      className={`rave-room ${isFullscreen ? 'is-fullscreen' : ''}`}
+      style={
+        !isFullscreen && vpBox
+          ? { top: `${vpBox.top}px`, height: `${vpBox.height}px` }
+          : undefined
+      }
     >
       {/* Top Bar */}
       {!isFullscreen && (
