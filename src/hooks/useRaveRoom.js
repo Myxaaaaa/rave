@@ -1,0 +1,699 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+const ICE_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
+
+function getWsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+}
+
+export function useRaveRoom({ onToast }) {
+  const [connected, setConnected] = useState(false);
+  const [selfId, setSelfId] = useState(null);
+  const [roomCode, setRoomCode] = useState(null);
+  const [maxUsers, setMaxUsers] = useState(2);
+  const [participants, setParticipants] = useState([]);
+  const [media, setMedia] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [playback, setPlayback] = useState(null);
+  const [syncSignal, setSyncSignal] = useState(0);
+  const [messages, setMessages] = useState([]);
+  const [typingUsers, setTypingUsers] = useState([]);
+  const [floatingReactions, setFloatingReactions] = useState([]);
+  const [lobbyError, setLobbyError] = useState('');
+  const [screenSharerId, setScreenSharerId] = useState(null);
+  const [screenStream, setScreenStream] = useState(null);
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [localObjectUrl, setLocalObjectUrl] = useState(null);
+
+  const wsRef = useRef(null);
+  const reconnectTimerRef = useRef(null);
+  const pendingActionRef = useRef(null);
+  const profileRef = useRef({ name: 'Гость', avatar: '🎬', color: '#38bdf8' });
+  const roomCodeRef = useRef(null);
+  const selfIdRef = useRef(null);
+  const participantsRef = useRef([]);
+
+  // WebRTC refs
+  const localScreenStreamRef = useRef(null);
+  const screenPeersRef = useRef(new Map());
+  const localVoiceStreamRef = useRef(null);
+  const voicePeersRef = useRef(new Map());
+  const voiceAudiosRef = useRef(new Map());
+  const typingMapRef = useRef(new Map());
+
+  roomCodeRef.current = roomCode;
+  selfIdRef.current = selfId;
+  participantsRef.current = participants;
+
+  const sendWs = useCallback((payload) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const closePeer = (map, peerId) => {
+    const pc = map.get(peerId);
+    if (pc) {
+      try {
+        pc.close();
+      } catch {}
+      map.delete(peerId);
+    }
+  };
+
+  const closeAllPeers = (map) => {
+    for (const pc of map.values()) {
+      try {
+        pc.close();
+      } catch {}
+    }
+    map.clear();
+  };
+
+  const attachRemoteVoiceAudio = useCallback((peerId, stream) => {
+    let audio = voiceAudiosRef.current.get(peerId);
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.autoplay = true;
+      audio.playsInline = true;
+      document.body.appendChild(audio);
+      voiceAudiosRef.current.set(peerId, audio);
+    }
+    audio.srcObject = stream;
+  }, []);
+
+  const removeRemoteVoiceAudio = useCallback((peerId) => {
+    const audio = voiceAudiosRef.current.get(peerId);
+    if (audio) {
+      audio.srcObject = null;
+      audio.remove();
+      voiceAudiosRef.current.delete(peerId);
+    }
+  }, []);
+
+  const startScreenPeerConnection = useCallback(
+    async (targetId) => {
+      const stream = localScreenStreamRef.current;
+      if (!stream) return;
+      closePeer(screenPeersRef.current, targetId);
+
+      const pc = new RTCPeerConnection(ICE_CONFIG);
+      screenPeersRef.current.set(targetId, pc);
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          sendWs({
+            type: 'webrtc_signal',
+            targetId,
+            channel: 'screen',
+            signal: { type: 'candidate', candidate: e.candidate },
+          });
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendWs({
+        type: 'webrtc_signal',
+        targetId,
+        channel: 'screen',
+        signal: { type: 'offer', sdp: offer },
+      });
+    },
+    [sendWs]
+  );
+
+  const startVoicePeerConnection = useCallback(
+    async (targetId) => {
+      const stream = localVoiceStreamRef.current;
+      if (!stream) return;
+      closePeer(voicePeersRef.current, targetId);
+
+      const pc = new RTCPeerConnection(ICE_CONFIG);
+      voicePeersRef.current.set(targetId, pc);
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      pc.ontrack = (e) => attachRemoteVoiceAudio(targetId, e.streams[0]);
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          sendWs({
+            type: 'webrtc_signal',
+            targetId,
+            channel: 'voice',
+            signal: { type: 'candidate', candidate: e.candidate },
+          });
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendWs({
+        type: 'webrtc_signal',
+        targetId,
+        channel: 'voice',
+        signal: { type: 'offer', sdp: offer },
+      });
+    },
+    [attachRemoteVoiceAudio, sendWs]
+  );
+
+  const handleWebRTCSignal = useCallback(
+    async (fromId, channel, signal) => {
+      const peersMap = channel === 'voice' ? voicePeersRef.current : screenPeersRef.current;
+      let pc = peersMap.get(fromId);
+
+      if (signal.type === 'offer') {
+        closePeer(peersMap, fromId);
+        pc = new RTCPeerConnection(ICE_CONFIG);
+        peersMap.set(fromId, pc);
+
+        if (channel === 'voice' && localVoiceStreamRef.current) {
+          localVoiceStreamRef.current
+            .getTracks()
+            .forEach((t) => pc.addTrack(t, localVoiceStreamRef.current));
+        }
+
+        pc.ontrack = (e) => {
+          if (channel === 'screen') {
+            setScreenStream(e.streams[0]);
+          } else {
+            attachRemoteVoiceAudio(fromId, e.streams[0]);
+          }
+        };
+
+        pc.onicecandidate = (e) => {
+          if (e.candidate) {
+            sendWs({
+              type: 'webrtc_signal',
+              targetId: fromId,
+              channel,
+              signal: { type: 'candidate', candidate: e.candidate },
+            });
+          }
+        };
+
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendWs({
+          type: 'webrtc_signal',
+          targetId: fromId,
+          channel,
+          signal: { type: 'answer', sdp: answer },
+        });
+      } else if (signal.type === 'answer' && pc) {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+      } else if (signal.type === 'candidate' && pc) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+        } catch {}
+      }
+    },
+    [attachRemoteVoiceAudio, sendWs]
+  );
+
+  const spawnReaction = useCallback((emoji) => {
+    const id = Math.random().toString(36).slice(2);
+    const left = 12 + Math.random() * 76;
+    setFloatingReactions((prev) => [...prev, { id, emoji, left }]);
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((item) => item.id !== id));
+    }, 2200);
+  }, []);
+
+  const refreshTypingUsers = useCallback(() => {
+    const now = Date.now();
+    const active = [];
+    for (const [uid, info] of typingMapRef.current.entries()) {
+      if (info.expires < now) {
+        typingMapRef.current.delete(uid);
+      } else {
+        active.push(info.name);
+      }
+    }
+    setTypingUsers(active);
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(refreshTypingUsers, 1400);
+    return () => clearInterval(timer);
+  }, [refreshTypingUsers]);
+
+  const handleServerMessage = useCallback(
+    (data) => {
+      switch (data.type) {
+        case 'error':
+          setLobbyError(data.message || 'Ошибка подключения');
+          onToast?.(data.message || 'Ошибка');
+          break;
+
+        case 'room_joined': {
+          setLobbyError('');
+          setSelfId(data.selfId);
+          setRoomCode(data.room.code);
+          setMaxUsers(data.room.maxUsers);
+          setParticipants(data.room.participants || []);
+          setMessages(data.room.messages || []);
+          setScreenSharerId(data.room.screenSharerId || null);
+          setMedia(data.room.media || null);
+          setHistory(data.room.history || []);
+          setPlayback(data.room.playback || null);
+          setSyncSignal((s) => s + 1);
+
+          const url = new URL(window.location.href);
+          url.searchParams.set('room', data.room.code);
+          window.history.replaceState({}, '', url.toString());
+          break;
+        }
+
+        case 'participant_joined':
+          setParticipants(data.participants || []);
+          if (
+            localScreenStreamRef.current &&
+            data.participant &&
+            data.participant.id !== selfIdRef.current
+          ) {
+            startScreenPeerConnection(data.participant.id);
+          }
+          if (
+            localVoiceStreamRef.current &&
+            data.participant &&
+            data.participant.id !== selfIdRef.current
+          ) {
+            startVoicePeerConnection(data.participant.id);
+          }
+          break;
+
+        case 'participant_left':
+          setParticipants(data.participants || []);
+          closePeer(screenPeersRef.current, data.userId);
+          closePeer(voicePeersRef.current, data.userId);
+          removeRemoteVoiceAudio(data.userId);
+          break;
+
+        case 'media_changed':
+          setMedia(data.media);
+          setPlayback(data.playback);
+          if (Array.isArray(data.history)) setHistory(data.history);
+          setSyncSignal((s) => s + 1);
+          if (data.byUserId !== selfIdRef.current) {
+            onToast?.(`${data.byName} поставил(а): ${data.media.title}`);
+          }
+          break;
+
+        case 'sync_state':
+          if (data.byUserId !== selfIdRef.current) {
+            setPlayback(data.playback);
+            setSyncSignal((s) => s + 1);
+          }
+          break;
+
+        case 'chat_message':
+          setMessages((prev) => [...prev.slice(-149), data.message]);
+          break;
+
+        case 'typing':
+          if (data.isTyping) {
+            typingMapRef.current.set(data.userId, {
+              name: data.name,
+              expires: Date.now() + 3800,
+            });
+          } else {
+            typingMapRef.current.delete(data.userId);
+          }
+          refreshTypingUsers();
+          break;
+
+        case 'reaction':
+          spawnReaction(data.emoji);
+          break;
+
+        case 'screen_share_started':
+          setScreenSharerId(data.sharerId);
+          setMedia(data.media);
+          if (data.sharerId !== selfIdRef.current) {
+            onToast?.(`${data.sharerName} начал(а) трансляцию экрана`);
+          }
+          break;
+
+        case 'screen_share_stopped':
+          setScreenSharerId(null);
+          closeAllPeers(screenPeersRef.current);
+          setScreenStream(null);
+          setMedia((prev) => (prev && prev.type === 'screen' ? null : prev));
+          break;
+
+        case 'voice_state':
+          setParticipants(data.participants || []);
+          break;
+
+        case 'webrtc_signal':
+          handleWebRTCSignal(data.fromId, data.channel, data.signal);
+          break;
+      }
+    },
+    [
+      handleWebRTCSignal,
+      onToast,
+      refreshTypingUsers,
+      removeRemoteVoiceAudio,
+      spawnReaction,
+      startScreenPeerConnection,
+      startVoicePeerConnection,
+    ]
+  );
+
+  const connectWs = useCallback(
+    (onOpenAction) => {
+      if (onOpenAction) pendingActionRef.current = onOpenAction;
+
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        if (pendingActionRef.current) {
+          const fn = pendingActionRef.current;
+          pendingActionRef.current = null;
+          fn();
+        }
+        return;
+      }
+
+      const ws = new WebSocket(getWsUrl());
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setConnected(true);
+        clearTimeout(reconnectTimerRef.current);
+        if (pendingActionRef.current) {
+          const fn = pendingActionRef.current;
+          pendingActionRef.current = null;
+          fn();
+        } else if (roomCodeRef.current) {
+          sendWs({
+            type: 'join_room',
+            code: roomCodeRef.current,
+            ...profileRef.current,
+          });
+        }
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          handleServerMessage(JSON.parse(event.data));
+        } catch {}
+      };
+
+      ws.onclose = () => {
+        setConnected(false);
+        if (roomCodeRef.current) {
+          reconnectTimerRef.current = setTimeout(() => connectWs(), 2000);
+        }
+      };
+    },
+    [handleServerMessage, sendWs]
+  );
+
+  const createRoom = useCallback(
+    (profile, capacity = 2) => {
+      profileRef.current = profile;
+      setLobbyError('');
+      connectWs(() => {
+        sendWs({
+          type: 'create_room',
+          ...profile,
+          maxUsers: capacity,
+        });
+      });
+    },
+    [connectWs, sendWs]
+  );
+
+  const joinRoom = useCallback(
+    (profile, code) => {
+      const cleanCode = String(code || '').trim().toUpperCase();
+      if (!cleanCode) {
+        setLobbyError('Введи код комнаты');
+        return;
+      }
+      profileRef.current = profile;
+      setLobbyError('');
+      connectWs(() => {
+        sendWs({
+          type: 'join_room',
+          code: cleanCode,
+          ...profile,
+        });
+      });
+    },
+    [connectWs, sendWs]
+  );
+
+  const stopScreenShare = useCallback(
+    (notifyServer = true) => {
+      if (localScreenStreamRef.current) {
+        localScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+        localScreenStreamRef.current = null;
+      }
+      closeAllPeers(screenPeersRef.current);
+      setScreenStream(null);
+      if (notifyServer && screenSharerId === selfIdRef.current) {
+        setScreenSharerId(null);
+        sendWs({ type: 'screen_share_stop' });
+        setMedia((prev) => (prev && prev.type === 'screen' ? null : prev));
+      }
+    },
+    [screenSharerId, sendWs]
+  );
+
+  const startScreenShare = useCallback(async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      onToast?.('Стрим экрана недоступен в этом браузере. Используй ссылку или ПК.');
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 60 } },
+        audio: true,
+      });
+
+      stopScreenShare(false);
+      localScreenStreamRef.current = stream;
+      setScreenStream(stream);
+      setScreenSharerId(selfIdRef.current);
+      setMedia({
+        type: 'screen',
+        url: '',
+        title: `Экран / вкладка (${profileRef.current.name})`,
+      });
+
+      sendWs({ type: 'screen_share_start' });
+
+      participantsRef.current.forEach((p) => {
+        if (p.id !== selfIdRef.current) {
+          startScreenPeerConnection(p.id);
+        }
+      });
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => stopScreenShare(true);
+      }
+      return true;
+    } catch (err) {
+      if (err && err.name !== 'NotAllowedError') {
+        onToast?.('Не удалось запустить трансляцию экрана');
+      }
+      return false;
+    }
+  }, [onToast, sendWs, startScreenPeerConnection, stopScreenShare]);
+
+  const stopVoiceChat = useCallback(
+    (notifyServer = true) => {
+      if (localVoiceStreamRef.current) {
+        localVoiceStreamRef.current.getTracks().forEach((t) => t.stop());
+        localVoiceStreamRef.current = null;
+      }
+      setVoiceOn(false);
+      closeAllPeers(voicePeersRef.current);
+      for (const peerId of Array.from(voiceAudiosRef.current.keys())) {
+        removeRemoteVoiceAudio(peerId);
+      }
+      if (notifyServer) {
+        sendWs({ type: 'voice_state', voiceOn: false });
+      }
+    },
+    [removeRemoteVoiceAudio, sendWs]
+  );
+
+  const toggleVoiceChat = useCallback(async () => {
+    if (localVoiceStreamRef.current) {
+      stopVoiceChat(true);
+      onToast?.('Микрофон выключен');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      onToast?.('Микрофон работает по HTTPS (на Railway заработает сразу!)');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localVoiceStreamRef.current = stream;
+      setVoiceOn(true);
+      sendWs({ type: 'voice_state', voiceOn: true });
+      onToast?.('Микрофон включён 🎙️');
+
+      participantsRef.current.forEach((p) => {
+        if (p.id !== selfIdRef.current) {
+          startVoicePeerConnection(p.id);
+        }
+      });
+    } catch {
+      onToast?.('Нет доступа к микрофону');
+    }
+  }, [onToast, sendWs, startVoicePeerConnection, stopVoiceChat]);
+
+  const leaveRoom = useCallback(() => {
+    stopScreenShare(false);
+    stopVoiceChat(false);
+    setRoomCode(null);
+    setMedia(null);
+    setPlayback(null);
+    setMessages([]);
+    setParticipants([]);
+    setTypingUsers([]);
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('room');
+    window.history.replaceState({}, '', url.toString());
+  }, [stopScreenShare, stopVoiceChat]);
+
+  const selectMedia = useCallback(
+    (parsed) => {
+      if (!parsed) return;
+      sendWs({
+        type: 'set_media',
+        media: {
+          type: parsed.type,
+          url: parsed.url,
+          videoId: parsed.videoId,
+          title: parsed.title,
+        },
+      });
+    },
+    [sendWs]
+  );
+
+  const selectLocalFile = useCallback(
+    (file) => {
+      if (!file) return;
+      setLocalObjectUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return URL.createObjectURL(file);
+      });
+      sendWs({
+        type: 'set_media',
+        media: {
+          type: 'local',
+          url: '',
+          title: `📁 ${file.name}`,
+        },
+      });
+      onToast?.('Файл открыт! Собеседник может выбрать этот же файл для синхронизации.');
+    },
+    [onToast, sendWs]
+  );
+
+  const sendPlaybackSync = useCallback(
+    (isPlaying, currentTime, playbackRate = 1, action = 'sync', notifyText = '') => {
+      sendWs({
+        type: 'sync_state',
+        isPlaying,
+        currentTime,
+        playbackRate,
+        action,
+        notify: Boolean(notifyText),
+        notifyText,
+      });
+    },
+    [sendWs]
+  );
+
+  const requestSync = useCallback(() => {
+    sendWs({ type: 'request_sync' });
+    onToast?.('Синхронизировано');
+  }, [onToast, sendWs]);
+
+  const sendChatMessage = useCallback(
+    (text) => {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      sendWs({ type: 'chat_message', text: clean });
+    },
+    [sendWs]
+  );
+
+  const sendTyping = useCallback(
+    (isTyping) => {
+      sendWs({ type: 'typing', isTyping: Boolean(isTyping) });
+    },
+    [sendWs]
+  );
+
+  const sendReaction = useCallback(
+    (emoji) => {
+      sendWs({ type: 'reaction', emoji });
+    },
+    [sendWs]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(reconnectTimerRef.current);
+      if (wsRef.current) wsRef.current.close();
+    };
+  }, []);
+
+  return {
+    connected,
+    selfId,
+    roomCode,
+    maxUsers,
+    participants,
+    media,
+    history,
+    playback,
+    syncSignal,
+    messages,
+    typingUsers,
+    floatingReactions,
+    lobbyError,
+    setLobbyError,
+    screenSharerId,
+    screenStream,
+    voiceOn,
+    localObjectUrl,
+    createRoom,
+    joinRoom,
+    leaveRoom,
+    selectMedia,
+    selectLocalFile,
+    sendPlaybackSync,
+    requestSync,
+    sendChatMessage,
+    sendTyping,
+    sendReaction,
+    startScreenShare,
+    stopScreenShare,
+    toggleVoiceChat,
+  };
+}
