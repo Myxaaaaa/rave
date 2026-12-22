@@ -1,216 +1,186 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Heart, Lock, Plus, Users } from 'lucide-react';
+import { AudioWaveform, ChevronRight, KeyRound, Plus, X } from 'lucide-react';
+import { SERVICES } from './services';
+import { recentRooms } from '../utils/recentRooms';
 
 const AVATARS = [
-  { emoji: '❤️', color: '#f43f5e' },
-  { emoji: '🎬', color: '#38bdf8' },
+  { emoji: '😎', color: '#38bdf8' },
   { emoji: '🍿', color: '#f472b6' },
   { emoji: '🦊', color: '#fb923c' },
   { emoji: '🐱', color: '#22d3ee' },
   { emoji: '🦋', color: '#a855f7' },
-  { emoji: '🌙', color: '#34d399' },
+  { emoji: '🐼', color: '#34d399' },
+  { emoji: '👻', color: '#818cf8' },
   { emoji: '🔥', color: '#f87171' },
 ];
 
-export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearError }) {
-  const [name, setName] = useState(() => localStorage.getItem('rave_name') || 'Муха');
-  const [avatar, setAvatar] = useState(() => localStorage.getItem('rave_avatar') || '❤️');
-  const [color, setColor] = useState(() => localStorage.getItem('rave_color') || '#38bdf8');
-  const [mode, setMode] = useState('create');
-  const [capacity, setCapacity] = useState(2);
-  const [code, setCode] = useState('');
+function inviteFromUrl() {
+  const fromQuery = new URLSearchParams(window.location.search).get('room');
+  const fromPath = window.location.pathname.startsWith('/r/') ? window.location.pathname.split('/')[2] : '';
+  return (fromQuery || fromPath || '').toUpperCase();
+}
 
+export default function LobbyScreen({ onCreateRoom, onJoinRoom, error, clearError }) {
+  const [profile, setProfile] = useState(() => ({
+    name: localStorage.getItem('rave_name') || '',
+    avatar: localStorage.getItem('rave_avatar') || '😎',
+    color: localStorage.getItem('rave_color') || '#38bdf8',
+  }));
+  const [code, setCode] = useState(inviteFromUrl);
+  const [sheet, setSheet] = useState(() => (inviteFromUrl() ? 'join' : null)); // create | join | profile
+  const [rooms] = useState(recentRooms);
+
+  // Первый запуск: сначала спрашиваем имя
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    let inviteCode = params.get('room');
-    if (!inviteCode && window.location.pathname.startsWith('/r/')) {
-      inviteCode = window.location.pathname.split('/')[2];
-    }
-    if (inviteCode) {
-      setCode(inviteCode.toUpperCase());
-      setMode('join');
-    }
+    if (!profile.name && !sheet) setSheet('profile');
   }, []);
 
-  const getProfile = () => {
-    const cleanName = name.trim() || 'Муха';
-    localStorage.setItem('rave_name', cleanName);
-    localStorage.setItem('rave_avatar', avatar);
-    localStorage.setItem('rave_color', color);
-    return { name: cleanName, avatar, color };
+  const ready = () => {
+    const name = profile.name.trim() || 'Гость';
+    localStorage.setItem('rave_name', name);
+    localStorage.setItem('rave_avatar', profile.avatar);
+    localStorage.setItem('rave_color', profile.color);
+    return { ...profile, name };
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const profile = getProfile();
-    if (mode === 'create') {
-      onCreateRoom(profile, capacity);
-    } else {
-      onJoinRoom(profile, code);
-    }
+  const close = () => {
+    if (sheet === 'profile') setProfile(ready());
+    setSheet(null);
+    clearError();
   };
+
+  const nameField = (
+    <>
+      <input
+        className="rave-input"
+        type="text"
+        maxLength={24}
+        value={profile.name}
+        onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+        placeholder="Твой ник"
+        autoComplete="nickname"
+      />
+      <div className="rave-avatar-grid">
+        {AVATARS.map((item) => (
+          <button
+            key={item.emoji}
+            type="button"
+            className="rave-avatar-btn"
+            style={profile.avatar === item.emoji ? { borderColor: item.color } : undefined}
+            onClick={() => setProfile({ ...profile, avatar: item.emoji, color: item.color })}
+          >
+            {item.emoji}
+          </button>
+        ))}
+      </div>
+    </>
+  );
 
   return (
-    <main className="rave-lobby">
-      <div className="rave-lobby-bg" />
+    <main className="home">
+      <header className="home-head">
+        <button
+          type="button"
+          className="home-avatar"
+          style={{ borderColor: profile.color }}
+          onClick={() => setSheet('profile')}
+          aria-label="Профиль"
+        >
+          {profile.avatar}
+        </button>
+        <div className="home-logo">
+          <AudioWaveform size={24} />
+          <span>волна</span>
+        </div>
+        <button type="button" className="rave-circle-btn" onClick={() => setSheet('join')} aria-label="Войти по коду">
+          <KeyRound size={18} />
+        </button>
+      </header>
 
-      <div className="rave-lobby-inner">
-        {/* Brand Header: Only for Муха & Азеля */}
-        <div className="rave-logo-block">
-          <div className="rave-logo-mark love-mark">
-            <Heart size={26} fill="white" color="white" />
-          </div>
-          <div>
-            <h1 className="rave-wordmark love-title">Муха &amp; Азеля</h1>
-            <p className="rave-tagline">Только для Мухи и Азели • наш кинотеатр ❤️</p>
-          </div>
+      <div className="home-body">
+        <h4 className="home-title">Начать смотреть</h4>
+        <div className="home-services">
+          {SERVICES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`home-service ${s.id}`}
+              onClick={() => onCreateRoom(ready(), 8, s.id)}
+            >
+              <span className="svc-logo">{s.logo}</span>
+              <span>{s.name}</span>
+            </button>
+          ))}
         </div>
 
-        <form className="rave-card" onSubmit={handleSubmit}>
-          {/* Quick 1-tap identity buttons */}
-          <div className="rave-field">
-            <label className="rave-label">Кто заходит?</label>
-            <div className="couple-quick-row">
-              <button
-                type="button"
-                className={`couple-btn ${name === 'Муха' ? 'active-muha' : ''}`}
-                onClick={() => {
-                  setName('Муха');
-                  setAvatar('🦊');
-                  setColor('#38bdf8');
-                }}
-              >
-                🦊 Муха
+        <h4 className="home-title">Недавние комнаты</h4>
+        {rooms.length === 0 && <div className="browse-empty">Пока пусто. Нажми «+», чтобы открыть первую комнату.</div>}
+        {rooms.map((room) => (
+          <button
+            key={room.code}
+            type="button"
+            className="room-card"
+            onClick={() => onJoinRoom(ready(), room.code)}
+          >
+            <span className="room-art">
+              {room.thumbnail ? <img src={room.thumbnail} alt="" /> : <AudioWaveform size={22} />}
+            </span>
+            <span className="room-info">
+              <strong>{room.title || 'Комната'}</strong>
+              <small>{room.code}</small>
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        ))}
+
+        {error && !sheet && <div className="rave-error-box">{error}</div>}
+      </div>
+
+      <button type="button" className="home-fab" onClick={() => setSheet('create')} aria-label="Создать комнату">
+        <Plus size={30} />
+      </button>
+
+      {sheet && (
+        <div className="sheet-backdrop" onClick={close}>
+          <form
+            className="sheet"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (sheet === 'join') onJoinRoom(ready(), code);
+              else if (sheet === 'create') onCreateRoom(ready(), 8, 'home');
+              else close();
+            }}
+          >
+            <div className="sheet-head">
+              <h3>{sheet === 'join' ? 'Войти по коду' : sheet === 'create' ? 'Новая комната' : 'Профиль'}</h3>
+              <button type="button" className="rave-circle-btn" onClick={close} aria-label="Закрыть">
+                <X size={18} />
               </button>
-              <button
-                type="button"
-                className={`couple-btn ${name === 'Азеля' ? 'active-azelya' : ''}`}
-                onClick={() => {
-                  setName('Азеля');
-                  setAvatar('🦋');
-                  setColor('#f472b6');
-                }}
-              >
-                🦋 Азеля
-              </button>
             </div>
-            <input
-              className="rave-input"
-              type="text"
-              maxLength={24}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Или введи имя..."
-              autoComplete="nickname"
-              style={{ marginTop: 8 }}
-            />
-          </div>
 
-          <div className="rave-field">
-            <label className="rave-label">Аватар</label>
-            <div className="rave-avatar-grid">
-              {AVATARS.map((item) => (
-                <button
-                  key={item.emoji}
-                  type="button"
-                  className={`rave-avatar-btn ${avatar === item.emoji ? 'active' : ''}`}
-                  style={avatar === item.emoji ? { borderColor: item.color } : undefined}
-                  onClick={() => {
-                    setAvatar(item.emoji);
-                    setColor(item.color);
-                  }}
-                >
-                  {item.emoji}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Mode switcher */}
-          <div className="rave-segmented">
-            <button
-              type="button"
-              className={mode === 'create' ? 'active' : ''}
-              onClick={() => {
-                setMode('create');
-                clearError();
-              }}
-            >
-              <Plus size={15} /> Создать комнату
-            </button>
-            <button
-              type="button"
-              className={mode === 'join' ? 'active' : ''}
-              onClick={() => {
-                setMode('join');
-                clearError();
-              }}
-            >
-              <ArrowRight size={15} /> Войти по коду
-            </button>
-          </div>
-
-          {mode === 'create' ? (
-            <div className="rave-field">
-              <label className="rave-label">Формат комнаты</label>
-              <div className="rave-cap-grid">
-                <button
-                  type="button"
-                  className={`rave-cap-card ${capacity === 2 ? 'active' : ''}`}
-                  onClick={() => setCapacity(2)}
-                >
-                  <Lock size={16} />
-                  <div>
-                    <strong>Только мы (2)</strong>
-                    <span>Муха и Азеля</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  className={`rave-cap-card ${capacity === 8 ? 'active' : ''}`}
-                  onClick={() => setCapacity(8)}
-                >
-                  <Users size={16} />
-                  <div>
-                    <strong>С друзьями (8)</strong>
-                    <span>Если позовём</span>
-                  </div>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="rave-field">
-              <label className="rave-label">Код комнаты</label>
+            {sheet === 'join' && (
               <input
                 className="rave-input rave-code-input"
                 type="text"
                 maxLength={12}
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="A7K9P2"
+                placeholder="КОД"
                 autoComplete="off"
-                autoFocus
               />
-            </div>
-          )}
+            )}
 
-          {error && <div className="rave-error-box">{error}</div>}
+            {nameField}
 
-          <button type="submit" className="rave-btn-primary rave-btn-full">
-            {mode === 'create' ? 'Открыть наш зал ❤️' : 'Войти в комнату ❤️'}
-          </button>
-        </form>
+            {error && <div className="rave-error-box">{error}</div>}
 
-        <div className="rave-badges-footer">
-          <span>YouTube</span>
-          <span>•</span>
-          <span>VK Видео</span>
-          <span>•</span>
-          <span>Rutube / Сайты</span>
-          <span>•</span>
-          <span>Фото &amp; Голос</span>
+            <button type="submit" className="rave-btn-primary rave-btn-full">
+              {sheet === 'join' ? 'Войти' : sheet === 'create' ? 'Выбрать видео' : 'Готово'}
+            </button>
+          </form>
         </div>
-      </div>
+      )}
     </main>
   );
 }

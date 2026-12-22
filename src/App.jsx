@@ -1,4 +1,5 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { rememberRoom } from './utils/recentRooms';
 import { useRaveRoom } from './hooks/useRaveRoom';
 import LobbyScreen from './components/LobbyScreen';
 import RoomScreen from './components/RoomScreen';
@@ -6,7 +7,8 @@ import MediaModal from './components/MediaModal';
 
 export default function App() {
   const [toasts, setToasts] = useState([]);
-  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  // Какой раздел выбора видео открыт (null — закрыт)
+  const [browser, setBrowser] = useState(null);
 
   const showToast = useCallback((text) => {
     const id = Math.random().toString(36).slice(2);
@@ -17,6 +19,20 @@ export default function App() {
   }, []);
 
   const room = useRaveRoom({ onToast: showToast });
+
+  useEffect(() => {
+    if (room.roomCode) rememberRoom(room.roomCode, room.media);
+  }, [room.roomCode, room.media]);
+
+  const createRoom = (profile, capacity, view) => {
+    setBrowser(view);
+    room.createRoom(profile, capacity);
+  };
+
+  const joinRoom = (profile, code) => {
+    setBrowser(null);
+    room.joinRoom(profile, code);
+  };
 
   return (
     <>
@@ -30,8 +46,8 @@ export default function App() {
 
       {!room.roomCode ? (
         <LobbyScreen
-          onCreateRoom={room.createRoom}
-          onJoinRoom={room.joinRoom}
+          onCreateRoom={createRoom}
+          onJoinRoom={joinRoom}
           error={room.lobbyError}
           clearError={() => room.setLobbyError('')}
         />
@@ -44,7 +60,7 @@ export default function App() {
             participants={room.participants}
             media={room.media}
             playback={room.playback}
-            syncSignal={room.syncSignal}
+            serverNow={room.serverNow}
             messages={room.messages}
             typingUsers={room.typingUsers}
             floatingReactions={room.floatingReactions}
@@ -56,8 +72,9 @@ export default function App() {
             countdownText={room.countdownText}
             connected={room.connected}
             onLeave={room.leaveRoom}
-            onOpenMediaModal={() => setMediaModalOpen(true)}
-            onSync={room.sendPlaybackSync}
+            onOpenMediaModal={() => setBrowser('home')}
+            onControl={room.control}
+            onSelectLocalFile={room.selectLocalFile}
             onRequestSync={room.requestSync}
             onStartCountdown={room.startCountdown}
             onSendMessage={room.sendChatMessage}
@@ -71,8 +88,9 @@ export default function App() {
           />
 
           <MediaModal
-            open={mediaModalOpen}
-            onClose={() => setMediaModalOpen(false)}
+            open={browser !== null}
+            initialView={browser || 'home'}
+            onClose={() => setBrowser(null)}
             history={room.history}
             onSelectMedia={room.selectMedia}
             onStartScreenShare={room.startScreenShare}

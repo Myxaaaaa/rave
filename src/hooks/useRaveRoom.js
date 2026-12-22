@@ -33,7 +33,6 @@ export function useRaveRoom({ onToast }) {
   const [media, setMedia] = useState(null);
   const [history, setHistory] = useState([]);
   const [playback, setPlayback] = useState(null);
-  const [syncSignal, setSyncSignal] = useState(0);
   const [messages, setMessages] = useState([]);
   const [typingUsers, setTypingUsers] = useState([]);
   const [floatingReactions, setFloatingReactions] = useState([]);
@@ -48,7 +47,7 @@ export function useRaveRoom({ onToast }) {
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const pendingActionRef = useRef(null);
-  const profileRef = useRef({ name: 'Муха', avatar: '❤️', color: '#38bdf8' });
+  const profileRef = useRef({ name: 'Гость', avatar: '😎', color: '#38bdf8' });
   const roomCodeRef = useRef(null);
   const selfIdRef = useRef(null);
   const participantsRef = useRef([]);
@@ -64,6 +63,8 @@ export function useRaveRoom({ onToast }) {
   const voiceAudiosRef = useRef(new Map());
   const typingMapRef = useRef(new Map());
   const countdownTimersRef = useRef([]);
+  // Разница между часами сервера и телефона: без неё у всех своё «сейчас»
+  const clockRef = useRef({ offset: 0, samples: [] });
 
   roomCodeRef.current = roomCode;
   selfIdRef.current = selfId;
@@ -76,6 +77,12 @@ export function useRaveRoom({ onToast }) {
     }
     return false;
   }, []);
+
+  const serverNow = useCallback(() => Date.now() + clockRef.current.offset, []);
+
+  const pingClock = useCallback(() => {
+    sendWs({ type: 'ping', t0: Date.now() });
+  }, [sendWs]);
 
   const closePeer = (map, candMap, peerId) => {
     const pc = map.get(peerId);
@@ -398,6 +405,20 @@ export function useRaveRoom({ onToast }) {
   const handleServerMessage = useCallback(
     (data) => {
       switch (data.type) {
+        case 'pong': {
+          if (!data.t0) break;
+          const now = Date.now();
+          const rtt = now - data.t0;
+          const clock = clockRef.current;
+          clock.samples = [
+            ...clock.samples.slice(-7),
+            { rtt, offset: data.serverTime + rtt / 2 - now },
+          ];
+          // Самый быстрый обмен даёт самую точную оценку
+          clock.offset = clock.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).offset;
+          break;
+        }
+
         case 'error':
           setLobbyError(data.message || 'Ошибка подключения');
           onToast?.(data.message || 'Ошибка');
@@ -414,7 +435,6 @@ export function useRaveRoom({ onToast }) {
           setMedia(data.room.media || null);
           setHistory(data.room.history || []);
           setPlayback(data.room.playback || null);
-          setSyncSignal((s) => s + 1);
 
           const url = new URL(window.location.href);
           url.searchParams.set('room', data.room.code);
@@ -451,17 +471,13 @@ export function useRaveRoom({ onToast }) {
           setMedia(data.media);
           setPlayback(data.playback);
           if (Array.isArray(data.history)) setHistory(data.history);
-          setSyncSignal((s) => s + 1);
           if (data.byUserId !== selfIdRef.current) {
             onToast?.(`${data.byName} поставил(а): ${data.media.title}`);
           }
           break;
 
-        case 'sync_state':
-          if (data.byUserId !== selfIdRef.current) {
-            setPlayback(data.playback);
-            setSyncSignal((s) => s + 1);
-          }
+        case 'playback':
+          setPlayback(data.playback);
           break;
 
         case 'countdown_sync':
@@ -542,6 +558,8 @@ export function useRaveRoom({ onToast }) {
 
       ws.onopen = () => {
         setConnected(true);
+        clockRef.current.samples = [];
+        for (let i = 0; i < 5; i++) setTimeout(pingClock, i * 250);
         clearTimeout(reconnectTimerRef.current);
         if (pendingActionRef.current) {
           const fn = pendingActionRef.current;
@@ -569,7 +587,7 @@ export function useRaveRoom({ onToast }) {
         }
       };
     },
-    [handleServerMessage, sendWs]
+    [handleServerMessage, pingClock, sendWs]
   );
 
   const createRoom = useCallback(
@@ -772,38 +790,51 @@ export function useRaveRoom({ onToast }) {
         if (prev) URL.revokeObjectURL(prev);
         return URL.createObjectURL(file);
       });
-      sendWs({
-        type: 'set_media',
-        media: {
-          type: 'local',
-          url: '',
-          title: `📁 ${file.name}`,
-        },
-      });
+      // Если комната уже смотрит файл, второй участник просто подключает свой,
+      // не сбрасывая всех на начало
+      if (media?.type !== 'local') {
+        sendWs({
+          type: 'set_media',
+          media: { type: 'local', url: '', title: `📁 ${file.name}` },
+        });
+      }
       onToast?.('Файл открыт! Собеседник может выбрать этот же файл для синхронизации.');
     },
-    [onToast, sendWs]
+    [media?.type, onToast, sendWs]
   );
 
-  const sendPlaybackSync = useCallback(
-    (isPlaying, currentTime, playbackRate = 1, action = 'sync', notifyText = '') => {
-      sendWs({
-        type: 'sync_state',
-        isPlaying,
-        currentTime,
-        playbackRate,
-        action,
-        notify: Boolean(notifyText),
-        notifyText,
-      });
+  const control = useCallback(
+    (action, position, rate) => {
+      sendWs({ type: 'control', action, position, rate });
     },
     [sendWs]
   );
 
   const requestSync = useCallback(() => {
+    pingClock();
     sendWs({ type: 'request_sync' });
-    onToast?.('Синхронизировано');
-  }, [onToast, sendWs]);
+    onToast?.('Синхронизирую…');
+  }, [onToast, pingClock, sendWs]);
+
+  // Держим часы точными и переподключаемся после сворачивания приложения
+  useEffect(() => {
+    const timer = setInterval(pingClock, 10000);
+    const onVisible = () => {
+      if (document.hidden || !roomCodeRef.current) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        pingClock();
+        sendWs({ type: 'request_sync' });
+      } else if (wsRef.current?.readyState !== WebSocket.CONNECTING) {
+        clearTimeout(reconnectTimerRef.current);
+        connectWs();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [connectWs, pingClock, sendWs]);
 
   const startCountdown = useCallback(() => {
     sendWs({ type: 'countdown_sync' });
@@ -879,7 +910,7 @@ export function useRaveRoom({ onToast }) {
     media,
     history,
     playback,
-    syncSignal,
+    serverNow,
     messages,
     typingUsers,
     floatingReactions,
@@ -896,7 +927,7 @@ export function useRaveRoom({ onToast }) {
     leaveRoom,
     selectMedia,
     selectLocalFile,
-    sendPlaybackSync,
+    control,
     requestSync,
     startCountdown,
     sendChatMessage,

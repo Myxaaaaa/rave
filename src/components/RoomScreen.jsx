@@ -4,19 +4,14 @@ import {
   Copy,
   Download,
   Loader2,
-  Maximize2,
   MessageSquare,
   MessageSquareOff,
   Mic,
   MicOff,
-  Minimize2,
   Paperclip,
-  PictureInPicture2,
   Plus,
-  RefreshCw,
   Reply,
   Send,
-  Share2,
   Smile,
   UserPlus,
   Volume2,
@@ -47,7 +42,7 @@ export default function RoomScreen({
   participants,
   media,
   playback,
-  syncSignal,
+  serverNow,
   messages,
   typingUsers,
   floatingReactions,
@@ -60,7 +55,8 @@ export default function RoomScreen({
   connected,
   onLeave,
   onOpenMediaModal,
-  onSync,
+  onControl,
+  onSelectLocalFile,
   onRequestSync,
   onStartCountdown,
   onSendMessage,
@@ -86,7 +82,6 @@ export default function RoomScreen({
   const [vpBox, setVpBox] = useState(null);
 
   const roomRef = useRef(null);
-  const playerRef = useRef(null);
   const fileInputRef = useRef(null);
   const chatInputRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -198,8 +193,8 @@ export default function RoomScreen({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'Муха & Азеля ❤️ Заходи смотреть!',
-          text: `Наш кинотеатр открыт! Код комнаты: ${roomCode}`,
+          title: 'Волна — заходи смотреть!',
+          text: `Смотрим вместе. Код комнаты: ${roomCode}`,
           url: inviteUrl,
         });
         return;
@@ -207,7 +202,7 @@ export default function RoomScreen({
     }
     try {
       await navigator.clipboard.writeText(inviteUrl);
-      onToast('Ссылка скопирована! Отправь половинке ❤️');
+      onToast('Ссылка скопирована, отправь друзьям');
     } catch {
       onToast(inviteUrl);
     }
@@ -306,7 +301,18 @@ export default function RoomScreen({
             </button>
           </div>
 
-          <div className="topbar-center-brand">Муха &amp; Азеля ❤️</div>
+          <div className="topbar-people">
+            {participants.map((p) => (
+              <span
+                key={p.id}
+                className={`rave-user-avatar ${p.voiceOn ? 'speaking' : ''}`}
+                style={{ borderColor: p.color || '#38bdf8' }}
+                title={p.id === selfId ? `${p.name} (ты)` : p.name}
+              >
+                {p.avatar}
+              </span>
+            ))}
+          </div>
 
           <div className="topbar-right">
             <button
@@ -315,11 +321,10 @@ export default function RoomScreen({
               onClick={handleShare}
               title="Позвать"
             >
-              <Share2 size={17} />
+              <UserPlus size={18} />
             </button>
             <button type="button" className="rave-add-video-btn" onClick={onOpenMediaModal}>
-              <Plus size={16} />
-              <span>Видео</span>
+              <Plus size={22} />
             </button>
           </div>
         </header>
@@ -330,16 +335,19 @@ export default function RoomScreen({
         <section className="rave-video-pane">
           <div className="rave-stage-wrap">
             <VideoPlayer
-              ref={playerRef}
               media={media}
               playback={playback}
-              syncSignal={syncSignal}
+              serverNow={serverNow}
               screenStream={screenStream}
               isScreenSharer={screenSharerId === selfId}
               localObjectUrl={localObjectUrl}
               floatingReactions={floatingReactions}
               countdownText={countdownText}
-              onSync={onSync}
+              onControl={onControl}
+              onSelectLocalFile={onSelectLocalFile}
+              onRequestSync={onRequestSync}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
               onStartCountdown={onStartCountdown}
               onOpenMediaModal={onOpenMediaModal}
               onStopScreenShare={onStopScreenShare}
@@ -369,32 +377,6 @@ export default function RoomScreen({
                     {voiceOn ? <Mic size={16} /> : <MicOff size={16} />}
                   </button>
 
-                  <button
-                    type="button"
-                    className="fs-pill-btn"
-                    onClick={() => playerRef.current?.enterPiP()}
-                    title="В окне (PiP)"
-                  >
-                    <PictureInPicture2 size={15} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="fs-pill-btn"
-                    onClick={onRequestSync}
-                    title="Синхронизировать"
-                  >
-                    <RefreshCw size={15} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="fs-pill-btn"
-                    onClick={toggleFullscreen}
-                    title="Выйти из полного экрана"
-                  >
-                    <Minimize2 size={16} />
-                  </button>
                 </div>
 
                 {fsChatVisible && (
@@ -477,74 +459,11 @@ export default function RoomScreen({
             )}
           </div>
 
-          {/* Participants & actions bar */}
-          {!isFullscreen && (
-            <>
-              <div className="rave-participants-bar">
-                <div className="rave-avatars-row">
-                  {participants.map((p) => (
-                    <div
-                      key={p.id}
-                      className={`rave-user-chip ${p.voiceOn ? 'speaking' : ''}`}
-                      title={p.name}
-                    >
-                      <span
-                        className="rave-user-avatar"
-                        style={{ borderColor: p.color || '#38bdf8' }}
-                      >
-                        {p.avatar}
-                      </span>
-                      <span className="rave-user-name">
-                        {p.name}
-                        {p.id === selfId ? ' (ты)' : ''}
-                      </span>
-                    </div>
-                  ))}
-
-                  {participants.length < maxUsers && (
-                    <button type="button" className="rave-invite-pill" onClick={handleShare}>
-                      <UserPlus size={14} />
-                      <span>Позвать</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="rave-bar-actions">
-                  <button
-                    type="button"
-                    className="rave-sync-btn"
-                    onClick={() => playerRef.current?.enterPiP()}
-                    title="Смотреть в маленьком окне (PiP)"
-                  >
-                    <PictureInPicture2 size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="rave-sync-btn"
-                    onClick={toggleFullscreen}
-                    title="Полный экран с чатом Rave"
-                  >
-                    <Maximize2 size={14} />
-                    <span>Экран</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rave-sync-btn"
-                    onClick={onRequestSync}
-                    title="Синхронизировать время"
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                </div>
-              </div>
-
-              {media && (
-                <div className="rave-now-playing">
-                  <span className="np-dot" />
-                  <span className="np-title">{media.title}</span>
-                </div>
-              )}
-            </>
+          {!isFullscreen && media && (
+            <div className="rave-now-playing">
+              <span className="np-dot" />
+              <span className="np-title">{media.title}</span>
+            </div>
           )}
         </section>
 
@@ -558,17 +477,17 @@ export default function RoomScreen({
               </button>
             )}
 
-            {participants.length < 2 && (
+            {participants.length < Math.min(2, maxUsers) && (
               <button type="button" className="rave-waiting-banner" onClick={handleShare}>
                 <UserPlus size={16} />
-                <span>Ждём половинку — нажми, чтобы отправить ссылку ❤️</span>
+                <span>Пока ты один — позови друзей по ссылке</span>
               </button>
             )}
 
             <div className="rave-chat-list">
               {messages.length === 0 && (
                 <div className="rave-chat-empty">
-                  Отправь ссылку, включайте фильм и переписывайтесь или болтайте голосом ❤️
+                  Здесь будет чат комнаты
                 </div>
               )}
 

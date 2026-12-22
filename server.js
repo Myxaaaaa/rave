@@ -7,7 +7,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DIST_DIR = path.join(__dirname, 'dist');
-const UPLOAD_DIR = path.join(os.tmpdir(), 'rave-muha-azelya-uploads');
+const UPLOAD_DIR = path.join(os.tmpdir(), 'volna-uploads');
 const MAX_UPLOAD_BYTES = 45 * 1024 * 1024; // 45 MB
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -170,11 +170,21 @@ function generateRoomCode() {
   return rooms.has(code) ? generateRoomCode() : code;
 }
 
-function getEffectiveTime(playback) {
+function getPosition(playback) {
   if (!playback) return 0;
-  if (!playback.isPlaying) return playback.currentTime || 0;
-  const elapsed = (Date.now() - (playback.updatedAt || Date.now())) / 1000;
-  return Math.max(0, (playback.currentTime || 0) + elapsed * (playback.playbackRate || 1));
+  if (!playback.isPlaying) return playback.position;
+  const elapsed = Math.max(0, (Date.now() - playback.updatedAt) / 1000);
+  return playback.position + elapsed * playback.rate;
+}
+
+// Единое состояние комнаты. updatedAt — серверное время, от которого идёт отсчёт.
+// Для play оно чуть в будущем, чтобы все телефоны стартовали одновременно.
+function makePlayback(isPlaying, position, rate = 1, delayMs = 0) {
+  return { isPlaying, position, rate, updatedAt: Date.now() + delayMs };
+}
+
+function isHttpUrl(value) {
+  return /^https?:\/\//i.test(value);
 }
 
 function serializeRoom(room) {
@@ -193,12 +203,7 @@ function serializeRoom(room) {
     hostId: room.hostId,
     participants,
     media: room.media,
-    playback: {
-      isPlaying: room.playback.isPlaying,
-      currentTime: getEffectiveTime(room.playback),
-      playbackRate: room.playback.playbackRate,
-      updatedAt: Date.now(),
-    },
+    playback: room.playback,
     screenSharerId: room.screenSharerId,
     history: room.history || [],
     messages: room.messages.slice(-100),
@@ -248,64 +253,8 @@ app.get('/api/room/:code', (req, res) => {
   });
 });
 
-// YouTube search proxy (no API key required)
-app.get('/api/yt-search', async (req, res) => {
-  const q = String(req.query.q || '').trim().slice(0, 120);
-  if (!q) return res.json({ items: [] });
-
-  try {
-    const ytRes = await fetch(
-      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=ru`,
-      {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
-        },
-      }
-    );
-    const html = await ytRes.text();
-    const match = html.match(/var ytInitialData\s*=\s*(\{.+?\});<\/script>/s);
-    if (!match) return res.json({ items: [] });
-
-    const data = JSON.parse(match[1]);
-    const sections =
-      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
-        ?.contents || [];
-
-    const items = [];
-    for (const sec of sections) {
-      const contents = sec?.itemSectionRenderer?.contents || [];
-      for (const entry of contents) {
-        const v = entry?.videoRenderer;
-        if (!v || !v.videoId) continue;
-        const title =
-          v.title?.runs?.map((r) => r.text).join('') || v.title?.simpleText || 'YouTube видео';
-        const channel =
-          v.ownerText?.runs?.[0]?.text || v.longBylineText?.runs?.[0]?.text || '';
-        const duration = v.lengthText?.simpleText || (v.badges ? 'LIVE' : '');
-        const thumb =
-          v.thumbnail?.thumbnails?.[v.thumbnail.thumbnails.length - 1]?.url ||
-          `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
-
-        items.push({
-          videoId: v.videoId,
-          title,
-          channel,
-          duration,
-          thumbnail: thumb,
-          url: `https://www.youtube.com/watch?v=${v.videoId}`,
-        });
-        if (items.length >= 12) break;
-      }
-      if (items.length >= 12) break;
-    }
-
-    res.json({ items });
-  } catch {
-    res.json({ items: [] });
-  }
-});
+// Поиск видео и разбор ссылок с сайтов
+app.use('/api', require('./lib/search'));
 
 // Serve Vite production build
 if (fs.existsSync(DIST_DIR)) {
@@ -382,7 +331,7 @@ wss.on('connection', (ws) => {
     const { type } = data;
 
     if (type === 'ping') {
-      sendJson(ws, { type: 'pong', serverTime: Date.now() });
+      sendJson(ws, { type: 'pong', t0: data.t0, serverTime: Date.now() });
       return;
     }
 
@@ -409,12 +358,7 @@ wss.on('connection', (ws) => {
           hostId: clientId,
           clients: new Map(),
           media: null,
-          playback: {
-            isPlaying: false,
-            currentTime: 0,
-            playbackRate: 1,
-            updatedAt: Date.now(),
-          },
+          playback: makePlayback(false, 0),
           screenSharerId: null,
           history: [],
           messages: [],
@@ -493,6 +437,9 @@ wss.on('connection', (ws) => {
     if (type === 'set_media') {
       const media = data.media;
       if (!media || !media.type) return;
+      const url = String(media.url || '');
+      // Только http(s): чужой javascript:/data: URL не должен попасть в iframe
+      if (url && !isHttpUrl(url)) return;
 
       if (media.type !== 'screen' && room.screenSharerId) {
         room.screenSharerId = null;
@@ -500,7 +447,7 @@ wss.on('connection', (ws) => {
 
       room.media = {
         type: String(media.type),
-        url: String(media.url || ''),
+        url,
         videoId: media.videoId ? String(media.videoId) : undefined,
         title: String(media.title || 'Видео').slice(0, 120),
         setBy: sender.name,
@@ -513,12 +460,7 @@ wss.on('connection', (ws) => {
         ].slice(0, 15);
       }
 
-      room.playback = {
-        isPlaying: media.type !== 'iframe',
-        currentTime: 0,
-        playbackRate: 1,
-        updatedAt: Date.now(),
-      };
+      room.playback = makePlayback(media.type !== 'iframe', 0, 1, 1200);
 
       broadcast(room, {
         type: 'media_changed',
@@ -533,33 +475,24 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (type === 'sync_state') {
-      const isPlaying = Boolean(data.isPlaying);
-      const currentTime = Math.max(0, Number(data.currentTime) || 0);
-      const playbackRate = Math.min(2, Math.max(0.25, Number(data.playbackRate) || 1));
+    if (type === 'control') {
+      const { action } = data;
+      if (!room.media || !['play', 'pause', 'seek', 'rate'].includes(action)) return;
 
-      room.playback = {
-        isPlaying,
-        currentTime,
-        playbackRate,
-        updatedAt: Date.now(),
-      };
+      const prev = room.playback;
+      const requested = Number(data.position);
+      const position = Number.isFinite(requested) ? Math.max(0, requested) : getPosition(prev);
+      const rate =
+        action === 'rate' ? Math.min(2, Math.max(0.5, Number(data.rate) || 1)) : prev.rate;
+      const isPlaying = action === 'play' ? true : action === 'pause' ? false : prev.isPlaying;
 
-      broadcast(
-        room,
-        {
-          type: 'sync_state',
-          playback: room.playback,
-          action: data.action || 'sync',
-          byUserId: clientId,
-          byName: sender.name,
-        },
-        clientId
-      );
+      room.playback = makePlayback(isPlaying, position, rate, isPlaying ? 350 : 0);
+      // Отправляем всем, включая автора: у всех одно и то же состояние
+      broadcast(room, { type: 'playback', playback: room.playback, byUserId: clientId });
 
-      if (data.notify && data.notifyText) {
-        pushSystemMessage(room, `${sender.name} ${String(data.notifyText).slice(0, 80)}`);
-      }
+      const clock = new Date(Math.floor(position) * 1000).toISOString().slice(11, 19);
+      if (action === 'play') pushSystemMessage(room, `${sender.name} ▶ ${clock}`);
+      if (action === 'pause') pushSystemMessage(room, `${sender.name} ⏸ ${clock}`);
       return;
     }
 
@@ -574,17 +507,7 @@ wss.on('connection', (ws) => {
     }
 
     if (type === 'request_sync') {
-      sendJson(ws, {
-        type: 'sync_state',
-        playback: {
-          isPlaying: room.playback.isPlaying,
-          currentTime: getEffectiveTime(room.playback),
-          playbackRate: room.playback.playbackRate,
-          updatedAt: Date.now(),
-        },
-        action: 'force_sync',
-        byUserId: 'server',
-      });
+      sendJson(ws, { type: 'playback', playback: room.playback, byUserId: 'server' });
       return;
     }
 
@@ -747,7 +670,7 @@ function getLocalIPs() {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n❤️ Муха & Азеля (Rave) запущен на порту ${PORT}`);
+  console.log(`\nВолна запущена на порту ${PORT}`);
   if (!process.env.RAILWAY_ENVIRONMENT) {
     console.log(`   Local:  http://localhost:${PORT}`);
     getLocalIPs().forEach((ip) => {

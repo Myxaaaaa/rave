@@ -1,7 +1,7 @@
 {
-  "name": "Муха & Азеля — Наш кинотеатр",
-  "short_name": "Муха & Азеля",
-  "description": "Только для Мухи и Азели — совместный просмотр фильмов, YouTube и VK с чатом и голосом",
+  "name": "Волна — смотрим вместе",
+  "short_name": "Волна",
+  "description": "Совместный просмотр YouTube, VK Видео и Rutube с чатом и голосом",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",

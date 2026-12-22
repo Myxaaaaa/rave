@@ -184,30 +184,3 @@ export function parseMediaInput(rawInput, customTitle = '') {
     badge: `Сайт (${host}) • плеер + синхронный старт 3-2-1`,
   };
 }
-
-export const PRESET_VIDEOS = [
-  {
-    tag: 'YT',
-    tagClass: 'yt',
-    title: 'Lofi Girl — Радио 24/7',
-    url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
-  },
-  {
-    tag: 'YT',
-    tagClass: 'yt',
-    title: 'Коста-Рика 4K HDR (Тест)',
-    url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
-  },
-  {
-    tag: 'MP4',
-    tagClass: 'mp4',
-    title: 'Big Buck Bunny (Фильм MP4)',
-    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-  },
-  {
-    tag: 'HLS',
-    tagClass: 'hls',
-    title: 'Поток .m3u8 (как на киносайтах)',
-    url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-  },
-];
